@@ -1,0 +1,91 @@
+{
+  "title": "Doctor Doom - The Classic Costume Reference",
+  "source": "fdwjjfd.pdf",
+  "note": "Original schematic reconstructions supplied in the user catalog dossier. Not affiliated with Marvel.",
+  "plates": [
+    {
+      "name": "doom-front",
+      "file": "/catalog/archive/doom-front.png",
+      "sourcePage": 6,
+      "width": 471,
+      "height": 353
+    },
+    {
+      "name": "doom-left-profile",
+      "file": "/catalog/archive/doom-left-profile.png",
+      "sourcePage": 6,
+      "width": 471,
+      "height": 353
+    },
+    {
+      "name": "doom-rear",
+      "file": "/catalog/archive/doom-rear.png",
+      "sourcePage": 6,
+      "width": 472,
+      "height": 353
+    },
+    {
+      "name": "doom-three-quarter",
+      "file": "/catalog/archive/doom-three-quarter.png",
+      "sourcePage": 6,
+      "width": 471,
+      "height": 353
+    },
+    {
+      "name": "doom-right-profile",
+      "file": "/catalog/archive/doom-right-profile.png",
+      "sourcePage": 6,
+      "width": 471,
+      "height": 353
+    },
+    {
+      "name": "doom-rear-three-quarter",
+      "file": "/catalog/archive/doom-rear-three-quarter.png",
+      "sourcePage": 6,
+      "width": 472,
+      "height": 353
+    },
+    {
+      "name": "component-hood-mask",
+      "file": "/catalog/archive/component-hood-mask.png",
+      "sourcePage": 7,
+      "width": 471,
+      "height": 353
+    },
+    {
+      "name": "component-cape-clasps",
+      "file": "/catalog/archive/component-cape-clasps.png",
+      "sourcePage": 7,
+      "width": 471,
+      "height": 353
+    },
+    {
+      "name": "component-belt-tunic",
+      "file": "/catalog/archive/component-belt-tunic.png",
+      "sourcePage": 7,
+      "width": 472,
+      "height": 353
+    },
+    {
+      "name": "component-elbow-forearm",
+      "file": "/catalog/archive/component-elbow-forearm.png",
+      "sourcePage": 7,
+      "width": 471,
+      "height": 353
+    },
+    {
+      "name": "component-gauntlet",
+      "file": "/catalog/archive/component-gauntlet.png",
+      "sourcePage": 7,
+      "width": 471,
+      "height": 353
+    },
+    {
+      "name": "component-shin-boot",
+      "file": "/catalog/archive/component-shin-boot.png",
+      "sourcePage": 7,
+      "width": 472,
+      "height": 353
+    }
+  ]
+}
