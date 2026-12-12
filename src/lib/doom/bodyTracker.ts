@@ -52,7 +52,10 @@ export class DoomBodyTracker {
   private smoothed: PoseLandmark[] | null = null;
   private lastPoseAt = 0;
   private lastMaskTime = 0;
+  private lastQuickLuma = 0.45;
+  private lastValidBounds: { x: number; y: number; w: number; h: number } | null = null;
 
+  private mlBoostCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private maskSmall = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private maskCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private contourCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
@@ -75,9 +78,9 @@ export class DoomBodyTracker {
         baseOptions: { modelAssetPath: '/mediapipe/models/pose_landmarker_lite.task', delegate },
         runningMode: 'VIDEO' as const,
         numPoses: 1,
-        minPoseDetectionConfidence: 0.42,
-        minPosePresenceConfidence: 0.42,
-        minTrackingConfidence: 0.42,
+        minPoseDetectionConfidence: 0.22,
+        minPosePresenceConfidence: 0.22,
+        minTrackingConfidence: 0.22,
         outputSegmentationMasks: false,
       });
       try {
@@ -120,22 +123,60 @@ export class DoomBodyTracker {
     this.smoothed = null;
     this.prevMaskArr = null;
     this.lastPoseAt = 0;
+    this.lastValidBounds = null;
+  }
+
+  private prepareMlInput(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement {
+    const ml = this.mlBoostCanvas;
+    if (!ml) return sourceCanvas;
+    const w = sourceCanvas.width;
+    const h = sourceCanvas.height;
+    if (ml.width !== w || ml.height !== h) {
+      ml.width = w;
+      ml.height = h;
+    }
+    const ctx = ml.getContext('2d');
+    if (!ctx) return sourceCanvas;
+
+    // Boost dim indoor webcam frames so Pose & SelfieSegmenter track dark clothes & faces reliably
+    if (this.lastQuickLuma < 0.42) {
+      const gain = clamp(1.25 + (0.42 - this.lastQuickLuma) * 2.5, 1.0, 2.45);
+      ctx.filter = `brightness(${gain.toFixed(2)}) contrast(1.20)`;
+      ctx.drawImage(sourceCanvas, 0, 0, w, h);
+      ctx.filter = 'none';
+      return ml;
+    }
+    return sourceCanvas;
   }
 
   private smoothLandmarks(raw: PoseLandmark[] | null, now: number): PoseLandmark[] | null {
+    // Reject absurd pose detections where nose & shoulders collapse into an outer edge noise spike
+    if (raw && raw.length >= 13) {
+      const nose = raw[0];
+      const s11 = raw[11];
+      const s12 = raw[12];
+      const hasAnyCore =
+        (nose && (nose.visibility ?? 0) > 0.18) ||
+        (s11 && (s11.visibility ?? 0) > 0.18 && s12 && (s12.visibility ?? 0) > 0.18);
+      if (!hasAnyCore) raw = null;
+    }
+
     if (!raw || raw.length === 0) {
-      if (this.smoothed && now - this.lastPoseAt < 420) return this.smoothed;
+      // Hold valid scanned pose for up to 3.2s so dim-frame flickers never jump to doorway edges
+      if (this.smoothed && now - this.lastPoseAt < 3200) return this.smoothed;
       return null;
     }
+
     this.lastPoseAt = now;
     if (!this.smoothed || this.smoothed.length !== raw.length) {
       this.smoothed = raw.map((lm) => ({ ...lm }));
       return this.smoothed;
     }
+
     this.smoothed = raw.map((lm, i) => {
       const prev = this.smoothed![i];
       const delta = Math.hypot(lm.x - prev.x, lm.y - prev.y);
-      const alpha = delta > 0.06 ? 0.68 : 0.42;
+      const alpha = delta > 0.08 ? 0.65 : 0.42;
       return {
         x: prev.x + (lm.x - prev.x) * alpha,
         y: prev.y + (lm.y - prev.y) * alpha,
@@ -152,6 +193,7 @@ export class DoomBodyTracker {
     mh: number,
     width: number,
     height: number,
+    poseLandmarks: PoseLandmark[] | null,
   ): { bounds: { x: number; y: number; w: number; h: number }; personCoverage: number } {
     const maskCanvas = this.maskCanvas!;
     const contourCanvas = this.contourCanvas!;
@@ -169,13 +211,27 @@ export class DoomBodyTracker {
     maskCtx.clearRect(0, 0, width, height);
     contourCtx.clearRect(0, 0, cw, ch);
 
+    const safeDefaultBounds = this.lastValidBounds ?? {
+      x: width * 0.14,
+      y: height * 0.08,
+      w: width * 0.72,
+      h: height * 0.88,
+    };
+
     if (!conf || mw <= 0 || mh <= 0) {
-      const fallback = { x: width * 0.2, y: height * 0.08, w: width * 0.6, h: height * 0.88 };
       maskCtx.fillStyle = '#fff';
       maskCtx.beginPath();
-      maskCtx.ellipse(width * 0.5, height * 0.52, width * 0.3, height * 0.42, 0, 0, Math.PI * 2);
+      maskCtx.ellipse(
+        safeDefaultBounds.x + safeDefaultBounds.w * 0.5,
+        safeDefaultBounds.y + safeDefaultBounds.h * 0.52,
+        safeDefaultBounds.w * 0.48,
+        safeDefaultBounds.h * 0.48,
+        0,
+        0,
+        Math.PI * 2,
+      );
       maskCtx.fill();
-      return { bounds: fallback, personCoverage: 0.32 };
+      return { bounds: safeDefaultBounds, personCoverage: 0.36 };
     }
 
     small.width = mw;
@@ -188,11 +244,12 @@ export class DoomBodyTracker {
       this.prevMaskArr = new Float32Array(conf);
     } else {
       for (let i = 0; i < conf.length; i += 1) {
-        this.prevMaskArr[i] = this.prevMaskArr[i] * 0.32 + conf[i] * 0.68;
+        this.prevMaskArr[i] = this.prevMaskArr[i] * 0.35 + conf[i] * 0.65;
       }
     }
     const vals = this.prevMaskArr;
 
+    // Detect inverted segmentation only when pose wasn't guiding center
     let centerSum = 0;
     let centerN = 0;
     let edgeSum = 0;
@@ -200,16 +257,17 @@ export class DoomBodyTracker {
     for (let y = 0; y < mh; y += 2) {
       for (let x = 0; x < mw; x += 2) {
         const v = vals[y * mw + x];
-        if (x > mw * 0.3 && x < mw * 0.7 && y > mh * 0.2 && y < mh * 0.8) {
+        if (x > mw * 0.25 && x < mw * 0.75 && y > mh * 0.2 && y < mh * 0.85) {
           centerSum += v;
           centerN += 1;
-        } else if (x < mw * 0.1 || x > mw * 0.9) {
+        } else if (x < mw * 0.08 || x > mw * 0.92) {
           edgeSum += v;
           edgeN += 1;
         }
       }
     }
-    const inverted = centerN > 0 && edgeN > 0 && centerSum / centerN < edgeSum / edgeN;
+    const inverted =
+      centerN > 0 && edgeN > 0 && centerSum / centerN < 0.28 && edgeSum / edgeN > 0.55;
 
     let sum = 0;
     let minX = mw;
@@ -222,10 +280,10 @@ export class DoomBodyTracker {
       for (let x = 0; x < mw; x += 1) {
         const idx = y * mw + x;
         const raw = inverted ? 1 - vals[idx] : vals[idx];
-        const t = Math.max(0, Math.min(1, (raw - 0.18) / 0.52));
+        const t = Math.max(0, Math.min(1, (raw - 0.16) / 0.5));
         const smooth = t * t * (3 - 2 * t);
         sum += smooth;
-        if (smooth > 0.5) {
+        if (smooth > 0.48) {
           found += 1;
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
@@ -243,7 +301,7 @@ export class DoomBodyTracker {
     sCtx.putImageData(imgData, 0, 0);
     maskCtx.imageSmoothingEnabled = true;
     maskCtx.imageSmoothingQuality = 'high';
-    maskCtx.filter = `blur(${Math.max(2, Math.round(width * 0.005))}px)`;
+    maskCtx.filter = `blur(${Math.max(3, Math.round(width * 0.008))}px)`;
     maskCtx.drawImage(small, 0, 0, width, height);
     maskCtx.filter = 'none';
 
@@ -278,23 +336,44 @@ export class DoomBodyTracker {
     }
     contourCtx.putImageData(edgeOut, 0, 0);
 
-    const bounds =
-      found > 20
-        ? {
-            x: (minX / mw) * width,
-            y: (minY / mh) * height,
-            w: Math.max(20, ((maxX - minX) / mw) * width),
-            h: Math.max(20, ((maxY - minY) / mh) * height),
-          }
-        : { x: width * 0.2, y: height * 0.08, w: width * 0.6, h: height * 0.88 };
+    let bounds = safeDefaultBounds;
+    if (found > 24) {
+      const candidate = {
+        x: (minX / mw) * width,
+        y: (minY / mh) * height,
+        w: Math.max(20, ((maxX - minX) / mw) * width),
+        h: Math.max(20, ((maxY - minY) / mh) * height),
+      };
+      const centerXFrac = (candidate.x + candidate.w * 0.5) / width;
+      const widthFrac = candidate.w / width;
+      // Reject narrow bright doorway/edge strips when pose is missing
+      const looksLikeSideDoorway =
+        !poseLandmarks && (widthFrac < 0.34 || centerXFrac > 0.78 || centerXFrac < 0.22);
+
+      if (!looksLikeSideDoorway) {
+        bounds = candidate;
+        this.lastValidBounds = candidate;
+      } else {
+        // Re-paint clean fallback torso/person mask so doorway doesn't swallow cloth hiding
+        maskCtx.clearRect(0, 0, width, height);
+        maskCtx.fillStyle = '#fff';
+        maskCtx.beginPath();
+        maskCtx.ellipse(
+          safeDefaultBounds.x + safeDefaultBounds.w * 0.5,
+          safeDefaultBounds.y + safeDefaultBounds.h * 0.52,
+          safeDefaultBounds.w * 0.48,
+          safeDefaultBounds.h * 0.48,
+          0,
+          0,
+          Math.PI * 2,
+        );
+        maskCtx.fill();
+      }
+    }
 
     return { bounds, personCoverage: sum / Math.max(1, conf.length) };
   }
 
-  /**
-   * Measures user clothing color/brightness (upper chest + lower waist/legs),
-   * ambient brightness/warmth, horizontal facial key-light direction, and body dimensions.
-   */
   private measureBodyAndCloth(canvas: HTMLCanvasElement, fit: DoomBodyFit): BodyClothMeasurements {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const w = canvas.width;
@@ -307,7 +386,7 @@ export class DoomBodyTracker {
       faceHeightPx: Math.round(fit.faceH),
       faceYaw: fit.faceYaw,
       lightBiasX: 0,
-      ambientLuma: 0.55,
+      ambientLuma: 0.45,
       ambientWarmth: 0,
       upperClothHex: '#2c353d',
       upperClothLuma: 0.35,
@@ -318,7 +397,6 @@ export class DoomBodyTracker {
 
     const img = ctx.getImageData(0, 0, w, h).data;
 
-    // 1. Sample global ambient light + face left/right key light balance
     let lumaSum = 0;
     let warmSum = 0;
     let ambN = 0;
@@ -331,6 +409,8 @@ export class DoomBodyTracker {
       warmSum += (r - b) / 255;
       ambN += 1;
     }
+    const ambientLuma = ambN ? lumaSum / ambN : 0.45;
+    this.lastQuickLuma = ambientLuma;
 
     const samplePatch = (cx: number, cy: number, rx: number, ry: number) => {
       let sr = 0;
@@ -364,18 +444,35 @@ export class DoomBodyTracker {
       };
     };
 
-    // Left vs right facial lighting direction
-    const leftCheek = samplePatch(fit.eyeMid.x - fit.faceW * 0.24, fit.eyeMid.y + fit.faceH * 0.16, fit.faceW * 0.1, fit.faceH * 0.1);
-    const rightCheek = samplePatch(fit.eyeMid.x + fit.faceW * 0.24, fit.eyeMid.y + fit.faceH * 0.16, fit.faceW * 0.1, fit.faceH * 0.1);
+    const leftCheek = samplePatch(
+      fit.eyeMid.x - fit.faceW * 0.24,
+      fit.eyeMid.y + fit.faceH * 0.16,
+      fit.faceW * 0.1,
+      fit.faceH * 0.1,
+    );
+    const rightCheek = samplePatch(
+      fit.eyeMid.x + fit.faceW * 0.24,
+      fit.eyeMid.y + fit.faceH * 0.16,
+      fit.faceW * 0.1,
+      fit.faceH * 0.1,
+    );
     const lightBiasX = clamp((rightCheek.luma - leftCheek.luma) * 3.2, -1, 1);
 
-    // Sample upper cloth (mid-chest) and lower cloth (belt/hips/trousers)
     const upperCenterY = fit.shoulderMid.y + fit.torsoHeight * 0.36;
     const lowerCenterY = Math.min(h - 14, fit.shoulderMid.y + fit.torsoHeight * 0.92);
-    const upperPatch = samplePatch(fit.shoulderMid.x, upperCenterY, fit.shoulderWidth * 0.24, fit.torsoHeight * 0.16);
-    const lowerPatch = samplePatch(fit.hipMid.x, lowerCenterY, fit.hipWidth * 0.25, fit.torsoHeight * 0.14);
+    const upperPatch = samplePatch(
+      fit.shoulderMid.x,
+      upperCenterY,
+      fit.shoulderWidth * 0.24,
+      fit.torsoHeight * 0.16,
+    );
+    const lowerPatch = samplePatch(
+      fit.hipMid.x,
+      lowerCenterY,
+      fit.hipWidth * 0.25,
+      fit.torsoHeight * 0.14,
+    );
 
-    // Proportions from head-to-shoulder/torso ratio (~head height ≈ 1/7.5 of stature)
     const headRatio = fit.faceH / Math.max(20, fit.torsoHeight);
     const estimatedHeightCm = clamp(Math.round(162 + (1 / Math.max(0.28, headRatio)) * 4.8), 156, 194);
 
@@ -387,7 +484,7 @@ export class DoomBodyTracker {
       faceHeightPx: Math.round(fit.faceH),
       faceYaw: fit.faceYaw,
       lightBiasX,
-      ambientLuma: ambN ? lumaSum / ambN : 0.55,
+      ambientLuma,
       ambientWarmth: ambN ? warmSum / ambN : 0,
       upperClothHex: upperPatch.hex,
       upperClothLuma: upperPatch.luma,
@@ -399,11 +496,12 @@ export class DoomBodyTracker {
   scanFrame(sourceCanvas: HTMLCanvasElement, timestampMs: number): BodyScanFrame {
     const w = sourceCanvas.width;
     const h = sourceCanvas.height;
+    const mlInput = this.prepareMlInput(sourceCanvas);
 
     let rawLandmarks: PoseLandmark[] | null = null;
     try {
       if (this.poseVideo) {
-        const res = this.poseVideo.detectForVideo(sourceCanvas, timestampMs);
+        const res = this.poseVideo.detectForVideo(mlInput, timestampMs);
         rawLandmarks = res.landmarks?.[0] ?? null;
       }
     } catch {
@@ -417,7 +515,7 @@ export class DoomBodyTracker {
       this.lastMaskTime = timestampMs;
       try {
         if (this.segVideo) {
-          const seg = this.segVideo.segmentForVideo(sourceCanvas, timestampMs);
+          const seg = this.segVideo.segmentForVideo(mlInput, timestampMs);
           const mask = seg.confidenceMasks?.[0];
           if (mask) {
             conf = mask.getAsFloat32Array();
@@ -433,7 +531,7 @@ export class DoomBodyTracker {
     }
 
     const smoothedLandmarks = this.smoothLandmarks(rawLandmarks, timestampMs);
-    const { bounds, personCoverage } = this.updateMasks(conf, mw, mh, w, h);
+    const { bounds, personCoverage } = this.updateMasks(conf, mw, mh, w, h, smoothedLandmarks);
     const fit = extractDoomBodyFit(smoothedLandmarks, w, h, bounds);
     const measurements = this.measureBodyAndCloth(sourceCanvas, fit);
 

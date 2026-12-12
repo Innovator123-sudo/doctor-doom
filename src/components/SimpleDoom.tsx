@@ -4,7 +4,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, RotateCcw } from 'lucide-react';
 import { DoomParticles } from '@/components/DoomParticles';
 import { DoomBodyTracker, type BodyScanFrame } from '@/lib/doom/bodyTracker';
-import { forgeDoctorDoomCostume, type ForgedDoomCostume } from '@/lib/doom/costumeForger';
+import {
+  forgeDoctorDoomCostume,
+  getLoadedRealCosplayAssets,
+  loadRealCosplayAssets,
+  type ForgedDoomCostume,
+  type RealCosplayAssets,
+} from '@/lib/doom/costumeForger';
 import { DoomOverlayRenderer } from '@/lib/doom/overlayRenderer';
 import { sound } from '@/lib/sound';
 import { clamp } from '@/lib/utils';
@@ -64,6 +70,7 @@ export function SimpleDoom() {
   const trackerRef = useRef<DoomBodyTracker | null>(null);
   const rendererRef = useRef<DoomOverlayRenderer | null>(null);
   const costumeRef = useRef<ForgedDoomCostume | null>(null);
+  const realAssetsRef = useRef<RealCosplayAssets | null>(null);
   const scanRef = useRef<BodyScanFrame | null>(null);
 
   const stageRef = useRef<Stage>('landing');
@@ -104,6 +111,12 @@ export function SimpleDoom() {
     rendererRef.current = renderer;
     workRef.current = work;
     snappedFrameRef.current = snapped;
+
+    void loadRealCosplayAssets()
+      .then((assets) => {
+        realAssetsRef.current = assets;
+      })
+      .catch(() => {});
 
     return () => {
       stopCamera();
@@ -192,7 +205,8 @@ export function SimpleDoom() {
             setStormFlash(isStrike);
 
             if (scanRef.current) {
-              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed);
+              const realAssets = realAssetsRef.current ?? getLoadedRealCosplayAssets();
+              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets);
               renderer.drawDramaticStormAndReveal(dCtx, scanRef.current, 'thunder', p);
             }
 
@@ -221,7 +235,8 @@ export function SimpleDoom() {
             }
 
             if (scanRef.current) {
-              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed);
+              const realAssets = realAssetsRef.current ?? getLoadedRealCosplayAssets();
+              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets);
               renderer.drawDramaticStormAndReveal(dCtx, scanRef.current, 'revealing', p);
             }
 
@@ -233,7 +248,8 @@ export function SimpleDoom() {
             const costume = costumeRef.current ?? forgeDoctorDoomCostume();
             costumeRef.current = costume;
             if (scanRef.current) {
-              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed);
+              const realAssets = realAssetsRef.current ?? getLoadedRealCosplayAssets();
+              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets);
             }
           }
         }
@@ -284,6 +300,11 @@ export function SimpleDoom() {
       scanRef.current = null;
       setStageSync('scanning');
       void trackerRef.current?.init();
+      void loadRealCosplayAssets()
+        .then((assets) => {
+          realAssetsRef.current = assets;
+        })
+        .catch(() => {});
     } catch {
       setErrorMsg('Camera permission is needed to scan your body and clothing.');
       setStageSync('error');
