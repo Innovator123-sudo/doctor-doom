@@ -64,8 +64,8 @@ self.onmessage = async (event) => {
       const data = pixels.data;
       const clip = Boolean(layer.clip);
       const globalOpacity = layer.opacity ?? 0.97;
-      const liftBase = lowLight ? 0.52 : 0.58;
-      const liftRange = lowLight ? 0.5 : 0.72;
+      const liftBase = lowLight ? 0.58 : 0.65;
+      const liftRange = lowLight ? 0.48 : 0.66;
 
       for (let i = 0; i < width * height; i += 1) {
         const p = i * 4;

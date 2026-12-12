@@ -33,6 +33,42 @@ export interface TryOnProgress {
   label: string;
 }
 
+export interface NormalizedPoint {
+  x: number;
+  y: number;
+  visible?: boolean;
+}
+
+export interface DoomScanData {
+  width: number;
+  height: number;
+  bounds: { x: number; y: number; w: number; h: number };
+  contourDataUrl: string;
+  blueprintSvgDataUrl: string;
+  bodyMaskDataUrl: string;
+  stageLayers: {
+    capeTunicDataUrl: string;
+    armsClaspsDataUrl: string;
+    helmDataUrl: string;
+  };
+  points: {
+    nose: NormalizedPoint;
+    leftEye: NormalizedPoint;
+    rightEye: NormalizedPoint;
+    leftShoulder: NormalizedPoint;
+    rightShoulder: NormalizedPoint;
+    leftElbow: NormalizedPoint;
+    rightElbow: NormalizedPoint;
+    leftWrist: NormalizedPoint;
+    rightWrist: NormalizedPoint;
+    leftHip: NormalizedPoint;
+    rightHip: NormalizedPoint;
+    leftKnee?: NormalizedPoint;
+    rightKnee?: NormalizedPoint;
+    hasLegs: boolean;
+  };
+}
+
 export interface TryOnResult {
   image: string;
   mode: TryOnMode;
@@ -42,6 +78,7 @@ export interface TryOnResult {
   detection: TryOnPerson;
   provider: string;
   processingMs: number;
+  doomScan?: DoomScanData;
 }
 
 export interface TryOnProvider {

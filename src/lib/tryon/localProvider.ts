@@ -2,9 +2,11 @@
 
 import { GARMENT_BY_ID } from '@/lib/catalog';
 import { garmentArtInner } from '@/lib/garmentArt';
+import { buildDoomOverlaySpecs, buildDoomScanArtifacts, extractDoomBodyFit } from './doomArmor';
 import { blobToDataUrl, loadImage } from '@/lib/utils';
 import type { ActiveLayer, Garment, TryOnMode, Zone } from '@/types';
 import type {
+  DoomScanData,
   TryOnFit,
   TryOnLayer,
   TryOnPerson,
@@ -404,6 +406,8 @@ interface MappedLayer {
   layer: TryOnLayer;
   target: TargetBox;
   svg: string;
+  opacity?: number;
+  shadow?: boolean;
 }
 
 /**
@@ -644,11 +648,12 @@ async function compositeInWorker(
         height,
         photoPixels: photo.data.buffer,
         maskPixels: mask.buffer,
-        layers: layers.map(({ layer, target, svg }) => ({
+        layers: layers.map(({ layer, target, svg, opacity, shadow }) => ({
           svg,
           target,
-          opacity: layer.garment.category === 'accessories' ? 0.96 : 0.985,
+          opacity: opacity ?? (layer.garment.category === 'accessories' ? 0.96 : 0.985),
           clip: target.clip,
+          shadow: Boolean(shadow),
         })),
       },
       [photo.data.buffer, mask.buffer],
@@ -671,7 +676,7 @@ async function compositeFallback(
   if (!context) throw new Error('Canvas unavailable');
   context.drawImage(source, 0, 0);
   for (let index = 0; index < layers.length; index += 1) {
-    const { layer, target, svg } = layers[index];
+    const { target, svg, opacity } = layers[index];
     const blob = new Blob([svg], { type: 'image/svg+xml' });
     const url = URL.createObjectURL(blob);
     try {
@@ -693,7 +698,7 @@ async function compositeFallback(
       context.shadowBlur = 8;
       context.shadowOffsetY = 3;
       context.filter = 'brightness(.96) saturate(1.02)';
-      context.globalAlpha = 0.95;
+      context.globalAlpha = opacity ?? 0.95;
       context.drawImage(layerCanvas, 0, 0);
       context.restore();
     } finally {
@@ -865,13 +870,47 @@ export class LocalTryOnProvider implements TryOnProvider {
       notes = 'Draped in stylized mode — we found your silhouette but not a clear pose. Use “Adjust fit” if you want to nudge the pieces.';
     }
 
-    onProgress({ progress: 62, stage: 'draping', label: 'Draping the fabric…' });
+    onProgress({ progress: 62, stage: 'draping', label: 'Forging Doctor Doom layers…' });
     const bodyBox = bodyBoxFor(anchors);
-    const mappedLayers: MappedLayer[] = layers.map((layer) => ({
-      layer,
-      target: targetFor(layer.garment, bodyBox, anchors, fit),
-      svg: buildLayerSvg(layer),
-    }));
+    const isDoomSovereign = layers.length === 1 && layers[0].garment.id === 'doom-sovereign';
+    let doomScan: DoomScanData | undefined;
+    let mappedLayers: MappedLayer[];
+
+    if (isDoomSovereign) {
+      const doomFit = extractDoomBodyFit(
+        landmarks,
+        image.naturalWidth,
+        image.naturalHeight,
+        mask.bounds,
+      );
+      const specs = buildDoomOverlaySpecs(doomFit);
+      doomScan = buildDoomScanArtifacts(doomFit, mask.canvas, specs);
+      mappedLayers = specs.map((spec) => ({
+        layer: layers[0],
+        target: fitTarget(
+          {
+            x: 0,
+            y: 0,
+            width: image.naturalWidth,
+            height: image.naturalHeight,
+            angle: 0,
+            clip: spec.clip,
+          },
+          fit,
+          image.naturalWidth,
+          image.naturalHeight,
+        ),
+        svg: spec.svg,
+        opacity: spec.opacity,
+        shadow: spec.shadow,
+      }));
+    } else {
+      mappedLayers = layers.map((layer) => ({
+        layer,
+        target: targetFor(layer.garment, bodyBox, anchors, fit),
+        svg: buildLayerSvg(layer),
+      }));
+    }
     const fittedBody = fitTarget(bodyBox, fit, image.naturalWidth, image.naturalHeight);
     const zoneBoxes: Partial<Record<Zone, [number, number, number, number]>> = {
       head: zoneBox('head', fittedBody, image.naturalWidth, image.naturalHeight),
@@ -938,6 +977,7 @@ export class LocalTryOnProvider implements TryOnProvider {
       },
       provider: this.label,
       processingMs: Math.round(performance.now() - started),
+      doomScan,
     };
   }
 }

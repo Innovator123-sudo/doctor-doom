@@ -9222,8 +9222,99 @@ body:has(.doom) {
     0 28px 70px -28px rgba(3, 18, 10, 0.88),
     0 0 40px -16px rgba(69, 255, 150, 0.32),
     0 0 0 1px rgba(232, 199, 123, 0.14) inset;
-  cursor: pointer;
   transition: border-color 0.35s var(--ease), box-shadow 0.45s var(--ease);
+}
+
+.doom__video {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.doom__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.doom__stage-pill {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 5;
+  padding: 6px 11px;
+  border: 1px solid rgba(114, 255, 173, 0.48);
+  border-radius: 999px;
+  background: rgba(6, 28, 17, 0.78);
+  color: #8affbd;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  backdrop-filter: blur(8px);
+}
+
+.doom__frame-tools {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.doom__tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px solid rgba(124, 255, 178, 0.32);
+  border-radius: 999px;
+  background: rgba(6, 30, 18, 0.72);
+  color: rgba(242, 255, 247, 0.92);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: border-color 0.2s var(--ease), background 0.2s var(--ease);
+}
+
+.doom__tool-pill:hover {
+  border-color: rgba(124, 255, 178, 0.72);
+  background: rgba(10, 48, 28, 0.88);
+}
+
+.doom__frame-top-actions {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 5;
+  display: flex;
+  gap: 8px;
+}
+
+.doom__icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(232, 199, 123, 0.44);
+  border-radius: 50%;
+  background: rgba(6, 30, 18, 0.74);
+  color: var(--gold);
+  backdrop-filter: blur(8px);
+  transition: transform 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+
+.doom__icon-btn:hover {
+  border-color: var(--gold);
+  transform: translateY(-1px);
 }
 
 .doom__frame.is-working .doom__portrait {
