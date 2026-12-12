@@ -1,8 +1,8 @@
 {
-  "name": "snapstyle",
+  "name": "doctor-doom",
   "version": "1.0.0",
   "private": true,
-  "description": "SNAPSTYLE — an editorial virtual dressing room with a cinematic virtual try-on.",
+  "description": "Convert to Doom — live body scan and realistic Doctor Doom transformation.",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

@@ -64,6 +64,16 @@ class SnapSoundEngine {
     return buffer;
   }
 
+  private stormImpulse: AudioBuffer | null = null;
+
+  private ensureStormImpulse() {
+    if (!this.ctx) return null;
+    if (!this.stormImpulse) {
+      this.stormImpulse = this.createImpulse(3.6, 1.85);
+    }
+    return this.stormImpulse;
+  }
+
   private connectOut(node: AudioNode, pan = 0) {
     const ctx = this.ctx!;
     if (pan !== 0 && typeof ctx.createStereoPanner === 'function') {
@@ -304,36 +314,88 @@ class SnapSoundEngine {
     this.tone(46, { type: 'sine', gain: 0.06, attack: 0.01, decay: 0.3, duration: 0.4, delay: 0.2 });
   }
 
+  /**
+   * Multi-layered realistic cinematic thunderclap:
+   * - Instant high-voltage electric arc fizz + air-splitting shock transient
+   * - Sub-bass concussion wave sweeping down 72Hz -> 28Hz
+   * - Rolling distant low-frequency thunder routed through a 3.6s canyon hall reverb
+   */
   thunder(strength = 1, pan = -0.25, delay = 0) {
     const ctx = this.ensure();
     if (!ctx || this.muted) return;
+    const now = ctx.currentTime + delay;
+    const stormRev = this.ensureStormImpulse();
+
+    // 1. Air-splitting lightning crack & electric sizzle
     this.noise({
-      duration: 0.16,
-      gain: 0.08 * strength,
-      filter: 'highpass',
-      frequency: 1400,
+      duration: 0.09,
+      gain: 0.24 * strength,
+      filter: 'bandpass',
+      frequency: 2600,
+      q: 0.9,
       pan,
       delay,
+      attack: 0.001,
     });
     this.noise({
-      duration: 1.5 + strength * 0.7,
+      duration: 0.28,
       gain: 0.14 * strength,
-      filter: 'lowpass',
-      frequency: 180,
-      q: 0.8,
-      pan,
-      delay: delay + 0.03,
-      attack: 0.01,
+      filter: 'highpass',
+      frequency: 1100,
+      pan: -pan * 0.5,
+      delay: delay + 0.02,
+      attack: 0.004,
       reverb: true,
     });
-    this.tone(44, {
-      type: 'sine',
-      gain: 0.16 * strength,
-      attack: 0.01,
-      decay: 1.3,
-      duration: 1.4,
-      delay,
-      pan,
+
+    // 2. Concussive sub-bass drop
+    const sub = ctx.createOscillator();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(76, now);
+    sub.frequency.exponentialRampToValueAtTime(28, now + 0.65);
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.0001, now);
+    subGain.gain.linearRampToValueAtTime(0.28 * strength, now + 0.012);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.6);
+    sub.connect(subGain);
+    this.connectOut(subGain, pan);
+    sub.start(now);
+    sub.stop(now + 1.7);
+
+    // 3. Long rolling multi-burst storm rumble with canyon reverb
+    [0.03, 0.22, 0.58].forEach((offset, bIdx) => {
+      const src = ctx.createBufferSource();
+      const dur = 2.8 + strength * 0.9;
+      src.buffer = this.noiseBuffer(dur + 0.2);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(340 - bIdx * 65, now + offset);
+      lp.frequency.exponentialRampToValueAtTime(75, now + offset + dur * 0.85);
+      lp.Q.value = 1.1;
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now + offset);
+      env.gain.linearRampToValueAtTime((0.26 / (bIdx * 0.4 + 1)) * strength, now + offset + 0.035);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+
+      src.connect(lp);
+      lp.connect(env);
+      const clampedPan = Math.max(-1, Math.min(1, pan + (bIdx - 1) * 0.35));
+      const out = this.connectOut(env, clampedPan);
+
+      if (stormRev) {
+        const rev = ctx.createConvolver();
+        rev.buffer = stormRev;
+        const wet = ctx.createGain();
+        wet.gain.value = 0.42;
+        env.connect(rev);
+        rev.connect(wet);
+        wet.connect(out);
+      }
+
+      src.start(now + offset);
+      src.stop(now + offset + dur + 0.1);
     });
   }
 

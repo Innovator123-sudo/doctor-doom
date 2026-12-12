@@ -1,0 +1,293 @@
+import { clamp } from '@/lib/utils';
+
+export interface PoseLandmark {
+  x: number;
+  y: number;
+  z?: number;
+  visibility?: number;
+}
+
+export interface Pt {
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
+export interface BodyClothMeasurements {
+  /** Relative body span inside the frame (0..1), converted into natural display metrics. */
+  heightCoveragePct: number;
+  estimatedHeightCm: number;
+  shoulderSpanPx: number;
+  faceWidthPx: number;
+  faceHeightPx: number;
+  /** Asymmetric face rotation (-1 = turned screen-left, +1 = turned screen-right). */
+  faceYaw: number;
+  /** Ambient horizontal light direction (-1 = brighter left, +1 = brighter right). */
+  lightBiasX: number;
+  ambientLuma: number;
+  ambientWarmth: number;
+  upperClothHex: string;
+  upperClothLuma: number;
+  lowerClothHex: string;
+  lowerClothLuma: number;
+}
+
+export interface DoomBodyFit {
+  width: number;
+  height: number;
+  bounds: { x: number; y: number; w: number; h: number };
+  sL: Pt;
+  sR: Pt;
+  shoulderMid: Pt;
+  shoulderWidth: number;
+  shoulderRoll: number;
+  hL: Pt;
+  hR: Pt;
+  hipMid: Pt;
+  hipWidth: number;
+  torsoHeight: number;
+  hasHips: boolean;
+  eyeL: Pt;
+  eyeR: Pt;
+  eyeMid: Pt;
+  eyeDist: number;
+  nose: Pt;
+  mouthCenter: Pt;
+  faceW: number;
+  faceH: number;
+  faceYaw: number;
+  headRoll: number;
+  armLeft: { shoulder: Pt; elbow: Pt; wrist: Pt };
+  armRight: { shoulder: Pt; elbow: Pt; wrist: Pt };
+  legLeft: { hip: Pt; knee: Pt; ankle: Pt };
+  legRight: { hip: Pt; knee: Pt; ankle: Pt };
+  hasLegs: boolean;
+  hasPose: boolean;
+}
+
+function dist(a: { x: number; y: number }, b: { x: number; y: number }) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function mid(a: { x: number; y: number }, b: { x: number; y: number }, visible = true): Pt {
+  return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, visible };
+}
+
+function isConfident(lm: PoseLandmark | undefined, minVis = 0.24): lm is PoseLandmark {
+  if (!lm) return false;
+  if ((lm.visibility ?? 0.5) < minVis) return false;
+  return (
+    Number.isFinite(lm.x) &&
+    Number.isFinite(lm.y) &&
+    lm.x > -0.25 &&
+    lm.x < 1.25 &&
+    lm.y > -0.25 &&
+    lm.y < 1.35
+  );
+}
+
+function toPt(lm: PoseLandmark, width: number, height: number): Pt {
+  return { x: lm.x * width, y: lm.y * height, visible: true };
+}
+
+/**
+ * Extracts screen-oriented anatomical landmarks, face yaw, jaw height, and limb vectors
+ * so the Doctor Doom mask & suit overlay adapt accurately to the wearer's real face and clothes.
+ */
+export function extractDoomBodyFit(
+  landmarks: PoseLandmark[] | null,
+  width: number,
+  height: number,
+  bounds: { x: number; y: number; w: number; h: number },
+): DoomBodyFit {
+  const hasPose = Boolean(landmarks && isConfident(landmarks[11], 0.2) && isConfident(landmarks[12], 0.2));
+
+  const rawS11 =
+    landmarks && isConfident(landmarks[11], 0.2)
+      ? toPt(landmarks[11], width, height)
+      : { x: bounds.x + bounds.w * 0.72, y: bounds.y + bounds.h * 0.29, visible: false };
+  const rawS12 =
+    landmarks && isConfident(landmarks[12], 0.2)
+      ? toPt(landmarks[12], width, height)
+      : { x: bounds.x + bounds.w * 0.28, y: bounds.y + bounds.h * 0.29, visible: false };
+
+  const swapShoulders = rawS11.x > rawS12.x;
+  const sL = swapShoulders ? rawS12 : rawS11;
+  const sR = swapShoulders ? rawS11 : rawS12;
+
+  const shoulderMid = mid(sL, sR, sL.visible || sR.visible);
+  const shoulderWidth = Math.max(width * 0.16, bounds.w * 0.34, dist(sL, sR));
+  const shoulderRoll = clamp(Math.atan2(sR.y - sL.y, sR.x - sL.x), -0.35, 0.35);
+
+  // Face points: nose (0), eyes (2, 5), ears (7, 8), mouth corners (9, 10)
+  const rawNose =
+    landmarks && isConfident(landmarks[0], 0.22)
+      ? toPt(landmarks[0], width, height)
+      : {
+          x: shoulderMid.x,
+          y: Math.max(height * 0.1, shoulderMid.y - shoulderWidth * 0.44),
+          visible: false,
+        };
+
+  const hasEyes = Boolean(landmarks && isConfident(landmarks[2], 0.22) && isConfident(landmarks[5], 0.22));
+  const rawEyeA = hasEyes
+    ? toPt(landmarks![2], width, height)
+    : { x: rawNose.x - shoulderWidth * 0.085, y: rawNose.y - shoulderWidth * 0.075, visible: false };
+  const rawEyeB = hasEyes
+    ? toPt(landmarks![5], width, height)
+    : { x: rawNose.x + shoulderWidth * 0.085, y: rawNose.y - shoulderWidth * 0.075, visible: false };
+  const eyeL = rawEyeA.x <= rawEyeB.x ? rawEyeA : rawEyeB;
+  const eyeR = rawEyeA.x <= rawEyeB.x ? rawEyeB : rawEyeA;
+  const eyeMid = mid(eyeL, eyeR, hasEyes);
+  const eyeDist = Math.max(shoulderWidth * 0.13, dist(eyeL, eyeR));
+  const headRoll = hasEyes
+    ? clamp(Math.atan2(eyeR.y - eyeL.y, eyeR.x - eyeL.x), -0.42, 0.42)
+    : shoulderRoll;
+
+  const hasMouth = Boolean(landmarks && isConfident(landmarks[9], 0.22) && isConfident(landmarks[10], 0.22));
+  const mouthCenter = hasMouth
+    ? mid(toPt(landmarks![9], width, height), toPt(landmarks![10], width, height), true)
+    : { x: rawNose.x, y: rawNose.y + eyeDist * 0.68, visible: false };
+
+  // Estimate head yaw (-1..+1) from nose offset relative to eyes/ears
+  const hasEars = Boolean(landmarks && isConfident(landmarks[7], 0.2) && isConfident(landmarks[8], 0.2));
+  let earSpan = 0;
+  let faceYaw = 0;
+  if (hasEars) {
+    const eA = toPt(landmarks![7], width, height);
+    const eB = toPt(landmarks![8], width, height);
+    const earL = eA.x <= eB.x ? eA : eB;
+    const earR = eA.x <= eB.x ? eB : eA;
+    earSpan = dist(earL, earR);
+    if (earSpan > 16) {
+      faceYaw = clamp(((rawNose.x - (earL.x + earR.x) * 0.5) / (earSpan * 0.5)) * 1.15, -0.55, 0.55);
+    }
+  } else if (hasEyes) {
+    faceYaw = clamp((rawNose.x - eyeMid.x) / Math.max(12, eyeDist), -0.45, 0.45);
+  }
+
+  // Exact face height from eye-to-mouth distance + forehead/chin proportions
+  const eyeToMouth = Math.max(eyeDist * 0.65, dist(eyeMid, mouthCenter));
+  const rawFaceW =
+    earSpan > eyeDist * 1.4
+      ? earSpan * 1.14
+      : hasEyes
+        ? eyeDist * 2.95
+        : shoulderWidth * 0.44;
+  const faceW = clamp(rawFaceW, shoulderWidth * 0.30, Math.min(width * 0.58, shoulderWidth * 0.74));
+  const faceH = clamp(eyeToMouth * 2.38, faceW * 1.15, faceW * 1.56);
+
+  // Hips & torso
+  const rawH23 = landmarks && isConfident(landmarks[23], 0.24) ? toPt(landmarks[23], width, height) : null;
+  const rawH24 = landmarks && isConfident(landmarks[24], 0.24) ? toPt(landmarks[24], width, height) : null;
+  const hasHips = Boolean(
+    rawH23 && rawH24 && rawH23.y < height * 1.06 && rawH24.y < height * 1.06 && rawH23.y > shoulderMid.y + 20,
+  );
+
+  let hL: Pt;
+  let hR: Pt;
+  if (hasHips && rawH23 && rawH24) {
+    hL = rawH23.x <= rawH24.x ? rawH23 : rawH24;
+    hR = rawH23.x <= rawH24.x ? rawH24 : rawH23;
+  } else {
+    const estH = shoulderWidth * 1.38;
+    const dx = -Math.sin(shoulderRoll) * estH;
+    const dy = Math.cos(shoulderRoll) * estH;
+    const hwEst = shoulderWidth * 0.82;
+    const hx = shoulderMid.x + dx;
+    const hy = shoulderMid.y + dy;
+    hL = { x: hx - Math.cos(shoulderRoll) * hwEst * 0.5, y: hy - Math.sin(shoulderRoll) * hwEst * 0.5, visible: false };
+    hR = { x: hx + Math.cos(shoulderRoll) * hwEst * 0.5, y: hy + Math.sin(shoulderRoll) * hwEst * 0.5, visible: false };
+  }
+
+  const hipMid = mid(hL, hR, hasHips);
+  const hipWidth = clamp(dist(hL, hR), shoulderWidth * 0.56, shoulderWidth * 1.14);
+  const torsoHeight = clamp(dist(shoulderMid, hipMid), shoulderWidth * 0.9, shoulderWidth * 2.08);
+
+  const pairArm = (shIdx: 11 | 12, elIdx: 13 | 14, wrIdx: 15 | 16, shPt: Pt, sideDir: -1 | 1) => {
+    const elbowLm = landmarks?.[elIdx];
+    const wristLm = landmarks?.[wrIdx];
+    const elOk = Boolean(elbowLm && isConfident(elbowLm, 0.2) && elbowLm.y * height < height * 1.08);
+    const wrOk = Boolean(wristLm && isConfident(wristLm, 0.2) && wristLm.y * height < height * 1.08);
+    const elbow: Pt = elOk
+      ? toPt(elbowLm!, width, height)
+      : {
+          x: shPt.x + sideDir * shoulderWidth * 0.16,
+          y: shPt.y + torsoHeight * 0.48,
+          visible: false,
+        };
+    const wrist: Pt = wrOk
+      ? toPt(wristLm!, width, height)
+      : {
+          x: elbow.x + sideDir * shoulderWidth * 0.04,
+          y: elbow.y + torsoHeight * 0.44,
+          visible: false,
+        };
+    return { shoulder: shPt, elbow, wrist };
+  };
+
+  const armLeft = swapShoulders ? pairArm(12, 14, 16, sL, -1) : pairArm(11, 13, 15, sL, -1);
+  const armRight = swapShoulders ? pairArm(11, 13, 15, sR, 1) : pairArm(12, 14, 16, sR, 1);
+
+  const k25 = landmarks?.[25];
+  const k26 = landmarks?.[26];
+  const a27 = landmarks?.[27];
+  const a28 = landmarks?.[28];
+  const hasLegs = Boolean(
+    hasHips &&
+      k25 &&
+      k26 &&
+      isConfident(k25, 0.26) &&
+      isConfident(k26, 0.26) &&
+      k25.y < 0.95 &&
+      k26.y < 0.95,
+  );
+
+  const pairLeg = (hipPt: Pt, kneeLm: PoseLandmark | undefined, ankleLm: PoseLandmark | undefined, sideDir: -1 | 1) => {
+    const knee: Pt =
+      kneeLm && isConfident(kneeLm, 0.24)
+        ? toPt(kneeLm, width, height)
+        : { x: hipPt.x + sideDir * shoulderWidth * 0.05, y: hipPt.y + torsoHeight * 0.72, visible: false };
+    const ankle: Pt =
+      ankleLm && isConfident(ankleLm, 0.22)
+        ? toPt(ankleLm, width, height)
+        : { x: knee.x, y: Math.min(height * 0.98, knee.y + torsoHeight * 0.68), visible: false };
+    return { hip: hipPt, knee, ankle };
+  };
+
+  const legLeft = swapShoulders ? pairLeg(hL, k26, a28, -1) : pairLeg(hL, k25, a27, -1);
+  const legRight = swapShoulders ? pairLeg(hR, k25, a27, 1) : pairLeg(hR, k26, a28, 1);
+
+  return {
+    width,
+    height,
+    bounds,
+    sL,
+    sR,
+    shoulderMid,
+    shoulderWidth,
+    shoulderRoll,
+    hL,
+    hR,
+    hipMid,
+    hipWidth,
+    torsoHeight,
+    hasHips,
+    eyeL,
+    eyeR,
+    eyeMid,
+    eyeDist,
+    nose: rawNose,
+    mouthCenter,
+    faceW,
+    faceH,
+    faceYaw,
+    headRoll,
+    armLeft,
+    armRight,
+    legLeft,
+    legRight,
+    hasLegs,
+    hasPose,
+  };
+}

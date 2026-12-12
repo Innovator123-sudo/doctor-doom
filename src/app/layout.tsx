@@ -2,32 +2,16 @@ import type { Metadata, Viewport } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  metadataBase: new URL('https://snapstyle.local'),
-  title: 'Turn into Doctor Doom — SNAPSTYLE',
-  description:
-    'A single-button, on-device virtual try-on. Add a portrait, press the button, and become Doctor Doom.',
-  applicationName: 'SNAPSTYLE',
-  keywords: ['virtual try-on', 'Doctor Doom', 'on-device AI', 'digital fashion'],
-  authors: [{ name: 'SNAPSTYLE Atelier' }],
-  openGraph: {
-    title: 'Turn into Doctor Doom — SNAPSTYLE',
-    description: 'One portrait. One button. Everything stays on your device.',
-    type: 'website',
-    images: ['/catalog/archive/doom-front.png'],
-  },
-  twitter: {
-    card: 'summary_large_image',
-    title: 'Turn into Doctor Doom — SNAPSTYLE',
-    description: 'One portrait. One button.',
-    images: ['/catalog/archive/doom-front.png'],
-  },
+  title: 'Convert to Doom',
+  description: 'Body scan and realistic Doctor Doom mask & suit overlay in your browser.',
+  applicationName: 'Convert to Doom',
   icons: {
     icon: '/icon.svg',
   },
 };
 
 export const viewport: Viewport = {
-  themeColor: '#0B3B22',
+  themeColor: '#07331d',
   colorScheme: 'dark',
   width: 'device-width',
   initialScale: 1,

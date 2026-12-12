@@ -3,7 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { cn } from '@/lib/utils';
 
-export type DoomParticleMode = 'idle' | 'working' | 'doom';
+export type DoomParticleMode = 'landing' | 'idle' | 'working' | 'doom';
 
 interface Particle {
   x: number;
@@ -18,19 +18,20 @@ interface Particle {
   glow: string;
   phase: number;
   kind: 'orb' | 'rune' | 'spark';
+  centered: boolean;
 }
 
 const DOOM_PALETTE = [
-  { color: '#45ff96', glow: 'rgba(69, 255, 150, 0.72)' },
-  { color: '#27d172', glow: 'rgba(39, 209, 114, 0.65)' },
-  { color: '#8affbd', glow: 'rgba(138, 255, 189, 0.68)' },
-  { color: '#e8c77b', glow: 'rgba(232, 199, 123, 0.7)' },
-  { color: '#f5dc93', glow: 'rgba(245, 220, 147, 0.62)' },
+  { color: '#45ff96', glow: 'rgba(69, 255, 150, 0.78)' },
+  { color: '#27d172', glow: 'rgba(39, 209, 114, 0.7)' },
+  { color: '#8affbd', glow: 'rgba(138, 255, 189, 0.72)' },
+  { color: '#e8c77b', glow: 'rgba(232, 199, 123, 0.72)' },
+  { color: '#f5dc93', glow: 'rgba(245, 220, 147, 0.64)' },
   { color: '#cfd9de', glow: 'rgba(207, 217, 222, 0.5)' },
 ];
 
 export function DoomParticles({
-  mode = 'idle',
+  mode = 'landing',
   className,
 }: {
   mode?: DoomParticleMode;
@@ -59,28 +60,44 @@ export function DoomParticles({
 
     const particles: Particle[] = [];
 
-    const makeParticle = (randomY = true): Particle => {
+    const makeParticle = (randomY = true, forceCenter = false): Particle => {
       const entry = DOOM_PALETTE[Math.floor(Math.random() * DOOM_PALETTE.length)];
       const roll = Math.random();
-      const kind: Particle['kind'] = roll < 0.56 ? 'orb' : roll < 0.84 ? 'rune' : 'spark';
+      const kind: Particle['kind'] = roll < 0.54 ? 'orb' : roll < 0.84 ? 'rune' : 'spark';
+      const centered = forceCenter || Math.random() < 0.52;
+      const spreadX = Math.min(width * 0.42, 260);
+      const spreadY = Math.min(height * 0.36, 220);
+
+      const x = centered
+        ? width * 0.5 + (Math.random() - 0.5) * 2 * spreadX * Math.random()
+        : Math.random() * width;
+      const y = centered
+        ? randomY
+          ? height * 0.5 + (Math.random() - 0.5) * 2 * spreadY * Math.random()
+          : height * 0.5 + spreadY * (0.45 + Math.random() * 0.6)
+        : randomY
+          ? Math.random() * height
+          : height + 20 + Math.random() * 40;
+
       return {
-        x: Math.random() * width,
-        y: randomY ? Math.random() * height : height + 18 + Math.random() * 40,
+        x,
+        y,
         vx: (Math.random() - 0.5) * (kind === 'spark' ? 0.65 : 0.34),
-        vy: -(kind === 'spark' ? 0.55 + Math.random() * 0.95 : 0.22 + Math.random() * 0.55),
+        vy: -(kind === 'spark' ? 0.5 + Math.random() * 0.88 : 0.22 + Math.random() * 0.52),
         size:
           kind === 'orb'
-            ? 2.2 + Math.random() * 4.4
+            ? 2.2 + Math.random() * 4.5
             : kind === 'rune'
-              ? 2.5 + Math.random() * 4.5
+              ? 2.6 + Math.random() * 4.6
               : 1.6 + Math.random() * 2.8,
         rotation: Math.random() * Math.PI * 2,
-        vr: (Math.random() - 0.5) * 0.025,
-        alpha: 0.28 + Math.random() * 0.6,
+        vr: (Math.random() - 0.5) * 0.024,
+        alpha: 0.3 + Math.random() * 0.62,
         color: entry.color,
         glow: entry.glow,
         phase: Math.random() * Math.PI * 2,
         kind,
+        centered,
       };
     };
 
@@ -93,10 +110,10 @@ export function DoomParticles({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       const isCompact = width < 640;
-      const targetCount = reduced ? 18 : isCompact ? 42 : 68;
+      const targetCount = reduced ? 20 : isCompact ? 50 : 78;
       particles.length = 0;
       for (let i = 0; i < targetCount; i += 1) {
-        particles.push(makeParticle(true));
+        particles.push(makeParticle(true, i < targetCount * 0.45));
       }
     };
 
@@ -113,29 +130,23 @@ export function DoomParticles({
 
     const render = () => {
       const activeMode = modeRef.current;
-      const targetSpeed = activeMode === 'working' ? 2.65 : activeMode === 'doom' ? 1.45 : 1;
+      const targetSpeed = activeMode === 'working' ? 2.4 : activeMode === 'doom' ? 1.4 : 1;
       speedFactor += (targetSpeed - speedFactor) * 0.06;
 
       ctx.clearRect(0, 0, width, height);
 
-      // Soft central Latverian arcane halo
-      if (activeMode !== 'idle') {
-        const pulse = 0.5 + 0.5 * Math.sin(tick * 0.04);
-        const radius = Math.min(width, height) * (activeMode === 'working' ? 0.52 : 0.44);
-        const cx = width * 0.5;
-        const cy = height * 0.46;
-        const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-        halo.addColorStop(
-          0,
-          activeMode === 'working'
-            ? `rgba(69, 255, 150, ${0.14 + pulse * 0.1})`
-            : `rgba(69, 255, 150, ${0.09 + pulse * 0.05})`,
-        );
-        halo.addColorStop(0.55, 'rgba(232, 199, 123, 0.04)');
-        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = halo;
-        ctx.fillRect(0, 0, width, height);
-      }
+      // Luminous Doctor Doom energy core in the middle
+      const pulse = 0.5 + 0.5 * Math.sin(tick * 0.032);
+      const radius = Math.min(width, height) * (activeMode === 'landing' ? 0.42 : 0.48);
+      const cx = width * 0.5;
+      const cy = height * 0.5;
+      const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+      halo.addColorStop(0, `rgba(69, 255, 150, ${0.15 + pulse * 0.08})`);
+      halo.addColorStop(0.5, 'rgba(30, 155, 88, 0.08)');
+      halo.addColorStop(0.75, 'rgba(232, 199, 123, 0.04)');
+      halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, width, height);
 
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
@@ -143,13 +154,19 @@ export function DoomParticles({
       for (let i = 0; i < particles.length; i += 1) {
         const p = particles[i];
         if (!reduced) {
-          const swirl = Math.sin(p.phase + tick * 0.016) * (activeMode === 'working' ? 0.55 : 0.22);
-          p.x += (p.vx + swirl) * speedFactor;
+          const swirl = Math.sin(p.phase + tick * 0.018) * (activeMode === 'working' ? 0.52 : 0.25);
+          // Gently pull centered particles softly around the screen middle
+          const pullX = p.centered ? (cx - p.x) * 0.0012 : 0;
+          p.x += (p.vx + swirl) * speedFactor + pullX;
           p.y += p.vy * speedFactor;
           p.rotation += p.vr * speedFactor;
 
+          if (p.centered && p.y < cy - Math.min(height * 0.42, 260)) {
+            particles[i] = makeParticle(false, true);
+            continue;
+          }
           if (p.y < -28) {
-            particles[i] = makeParticle(false);
+            particles[i] = makeParticle(false, false);
             continue;
           }
           if (p.x < -28) p.x = width + 24;
@@ -157,7 +174,7 @@ export function DoomParticles({
         }
 
         const flicker = 0.72 + 0.28 * Math.sin(p.phase + tick * 0.045);
-        const alpha = Math.min(1, p.alpha * flicker * (activeMode === 'working' ? 1.25 : 1));
+        const alpha = Math.min(1, p.alpha * flicker * (activeMode === 'working' ? 1.2 : 1));
 
         ctx.save();
         ctx.translate(p.x, p.y);

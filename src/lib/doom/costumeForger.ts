@@ -717,6 +717,234 @@ function forgeHoodAndMask(): HTMLCanvasElement {
 
 let cachedCostume: ForgedDoomCostume | null = null;
 
+/**
+ * Forges a custom titanium mask + heavy emerald cowl tailored directly to the user's
+ * scanned face proportions, horizontal perspective yaw, and room key-light direction.
+ */
+export function forgeCustomFaceMask(options: {
+  faceW: number;
+  faceH: number;
+  eyeDist: number;
+  faceYaw: number;
+  lightBiasX: number;
+}): HTMLCanvasElement {
+  const w = 420;
+  const h = 520;
+  const [c, ctx] = makeCanvas(w, h);
+  const cx = w * 0.5;
+  const ey = h * 0.52;
+  const yawShift = Math.max(-0.4, Math.min(0.4, options.faceYaw)) * 34;
+  const lightX = Math.max(-1, Math.min(1, options.lightBiasX));
+  const aspectRatio = Math.max(1.12, Math.min(1.52, options.faceH / Math.max(1, options.faceW)));
+  const yScale = aspectRatio / 1.32;
+
+  // 1. Heavy Sculpted Latverian Cowl Hood
+  ctx.save();
+  ctx.shadowColor = 'rgba(2, 10, 6, 0.85)';
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetY = 8;
+  const hx0 = lightX < 0 ? 40 : 120;
+  const hx1 = lightX < 0 ? w - 120 : w - 40;
+  const hoodGrad = ctx.createLinearGradient(hx0, 24, hx1, h - 20);
+  hoodGrad.addColorStop(0, lightX < 0 ? '#31734d' : '#163824');
+  hoodGrad.addColorStop(0.45, '#1b472e');
+  hoodGrad.addColorStop(1, lightX < 0 ? '#091b10' : '#2b6745');
+  ctx.fillStyle = hoodGrad;
+  ctx.beginPath();
+  ctx.moveTo(cx + yawShift * 0.25, 16);
+  ctx.bezierCurveTo(cx + 112, 68, cx + 192, 174, cx + 180, 314);
+  ctx.bezierCurveTo(cx + 168, 422 * yScale, cx + 96, 480 * yScale, cx + yawShift * 0.2, 496 * yScale);
+  ctx.bezierCurveTo(cx - 96, 480 * yScale, cx - 168, 422 * yScale, cx - 180, 314);
+  ctx.bezierCurveTo(cx - 192, 174, cx - 112, 68, cx + yawShift * 0.25, 16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-atop';
+  const hoodDepth = ctx.createRadialGradient(cx + yawShift * 0.4, ey, 38, cx, ey, 224);
+  hoodDepth.addColorStop(0, 'rgba(3, 9, 6, 0.98)');
+  hoodDepth.addColorStop(0.62, 'rgba(6, 20, 12, 0.56)');
+  hoodDepth.addColorStop(0.9, 'rgba(135, 215, 168, 0.14)');
+  hoodDepth.addColorStop(1, 'rgba(2, 8, 5, 0.72)');
+  ctx.fillStyle = hoodDepth;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+
+  addClothWeave(ctx, w, h, 313, 0.13);
+
+  // 2. Deep Cowl Interior Shadow Framing the Titanium Mask
+  ctx.fillStyle = '#030805';
+  ctx.beginPath();
+  ctx.moveTo(cx + yawShift * 0.4, 102);
+  ctx.bezierCurveTo(cx + 96, 124, cx + 132, 198, cx + 124, 316);
+  ctx.bezierCurveTo(cx + 114, 410 * yScale, cx + 62, 448 * yScale, cx + yawShift * 0.35, 456 * yScale);
+  ctx.bezierCurveTo(cx - 62, 448 * yScale, cx - 114, 410 * yScale, cx - 124, 316);
+  ctx.bezierCurveTo(cx - 132, 198, cx - 96, 124, cx + yawShift * 0.4, 102);
+  ctx.closePath();
+  ctx.fill();
+
+  // 3. Perspective-Warped, Room-Lit Forged Titanium Faceplate
+  const plateTop = 136;
+  const plateJawY = 336 * yScale;
+  const plateChinY = 432 * yScale;
+  const maskPath = () => {
+    ctx.beginPath();
+    ctx.moveTo(cx + yawShift * 0.45, plateTop);
+    ctx.lineTo(cx + 96 + yawShift * 0.25, 174);
+    ctx.lineTo(cx + 92 + yawShift * 0.2, plateJawY);
+    ctx.lineTo(cx + 52 + yawShift * 0.35, 412 * yScale);
+    ctx.lineTo(cx + yawShift * 0.4, plateChinY);
+    ctx.lineTo(cx - 52 + yawShift * 0.35, 412 * yScale);
+    ctx.lineTo(cx - 92 + yawShift * 0.2, plateJawY);
+    ctx.lineTo(cx - 96 + yawShift * 0.25, 174);
+    ctx.closePath();
+  };
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.88)';
+  ctx.shadowBlur = 18;
+  // Directional 3D metallic reflection matching real light side in user's room
+  const hiStop = Math.max(0.18, Math.min(0.82, 0.5 + lightX * 0.28));
+  const steelGrad = ctx.createLinearGradient(cx - 102, 140, cx + 102, plateChinY);
+  steelGrad.addColorStop(0, lightX < -0.2 ? '#d7e2e8' : '#535e65');
+  steelGrad.addColorStop(Math.max(0.08, hiStop - 0.18), '#88949c');
+  steelGrad.addColorStop(hiStop, '#f4f9fb');
+  steelGrad.addColorStop(Math.min(0.92, hiStop + 0.22), '#7f8b93');
+  steelGrad.addColorStop(1, lightX > 0.2 ? '#b8c4cb' : '#353d42');
+  ctx.fillStyle = steelGrad;
+  maskPath();
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  maskPath();
+  ctx.clip();
+
+  // Brow & cheekbone volumetric bevels
+  const brow = ctx.createLinearGradient(cx, plateTop, cx, ey - 10);
+  brow.addColorStop(0, 'rgba(15, 21, 25, 0.38)');
+  brow.addColorStop(0.56, 'rgba(255, 255, 255, 0.26)');
+  brow.addColorStop(1, 'rgba(18, 24, 28, 0.45)');
+  ctx.fillStyle = brow;
+  ctx.fillRect(cx - 110, plateTop, 220, ey - plateTop);
+
+  // Scowl brow arch
+  ctx.strokeStyle = '#2d353a';
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.moveTo(cx - 78, ey - 31);
+  ctx.lineTo(cx - 14 + yawShift * 0.6, ey - 13);
+  ctx.lineTo(cx + yawShift * 0.7, ey - 22);
+  ctx.lineTo(cx + 14 + yawShift * 0.6, ey - 13);
+  ctx.lineTo(cx + 78, ey - 31);
+  ctx.stroke();
+
+  // Contoured metallic nose bridge aligned to faceYaw
+  const nx = cx + yawShift * 0.82;
+  ctx.fillStyle = lightX > 0 ? 'rgba(20, 26, 30, 0.34)' : 'rgba(245, 250, 255, 0.22)';
+  ctx.beginPath();
+  ctx.moveTo(nx, ey - 12);
+  ctx.lineTo(nx - 18, ey + 64 * yScale);
+  ctx.lineTo(nx, ey + 70 * yScale);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = lightX > 0 ? 'rgba(245, 250, 255, 0.28)' : 'rgba(20, 26, 30, 0.32)';
+  ctx.beginPath();
+  ctx.moveTo(nx, ey - 12);
+  ctx.lineTo(nx + 18, ey + 64 * yScale);
+  ctx.lineTo(nx, ey + 70 * yScale);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(42, 50, 56, 0.72)';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.moveTo(cx - 88, ey + 52 * yScale);
+  ctx.lineTo(cx - 42 + yawShift * 0.4, ey + 34 * yScale);
+  ctx.moveTo(cx + 88, ey + 52 * yScale);
+  ctx.lineTo(cx + 42 + yawShift * 0.4, ey + 34 * yScale);
+  ctx.stroke();
+
+  // Steel respirator mouth grille
+  const mx = cx + yawShift * 0.7 - 44;
+  const my = ey + 86 * yScale;
+  const mw = 88;
+  const mh = 34;
+  ctx.fillStyle = '#20272c';
+  ctx.beginPath();
+  ctx.roundRect(mx, my, mw, mh, 5);
+  ctx.fill();
+  ctx.strokeStyle = '#d4dee3';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  for (let gx = mx + 12; gx < mx + mw - 8; gx += 12) {
+    ctx.fillStyle = '#6c777e';
+    ctx.fillRect(gx, my + 4, 3, mh - 8);
+  }
+
+  // Forge rivets
+  const rivets: [number, number][] = [
+    [cx - 76, 190],
+    [cx + 76, 190],
+    [cx - 74, plateJawY],
+    [cx + 74, plateJawY],
+    [cx - 46 + yawShift * 0.3, 396 * yScale],
+    [cx + 46 + yawShift * 0.3, 396 * yScale],
+  ];
+  rivets.forEach(([rx, ry]) => {
+    ctx.fillStyle = '#2c3438';
+    ctx.beginPath();
+    ctx.arc(rx, ry, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#eef4f7';
+    ctx.beginPath();
+    ctx.arc(rx - 1, ry - 1, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  addBrushedSteelGrain(ctx, w, h, 507);
+  ctx.restore();
+
+  ctx.strokeStyle = '#1e2428';
+  ctx.lineWidth = 3;
+  maskPath();
+  ctx.stroke();
+
+  // 4. Feathered Dark Orbital Eye Apertures exposing real shadowed wearer eyes
+  const eyeScale = Math.max(0.78, Math.min(1.22, (options.eyeDist / Math.max(1, options.faceW)) / 0.34));
+  const ew = 24 * eyeScale;
+  const drawEyeCutout = (sign: -1 | 1) => {
+    const ex = cx + sign * (42 * eyeScale) + yawShift * 0.65;
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.moveTo(ex - sign * ew, ey - 10);
+    ctx.lineTo(ex + sign * ew, ey - 16);
+    ctx.lineTo(ex + sign * (ew * 0.85), ey + 13);
+    ctx.lineTo(ex - sign * (ew * 0.85), ey + 11);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = '#161b1e';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(ex - sign * ew, ey - 10);
+    ctx.lineTo(ex + sign * ew, ey - 16);
+    ctx.lineTo(ex + sign * (ew * 0.85), ey + 13);
+    ctx.lineTo(ex - sign * (ew * 0.85), ey + 11);
+    ctx.closePath();
+    ctx.stroke();
+  };
+  drawEyeCutout(-1);
+  drawEyeCutout(1);
+
+  return c;
+}
+
 /** Forges (and caches) all high-detail Doctor Doom costume pieces on demand. */
 export function forgeDoctorDoomCostume(): ForgedDoomCostume {
   if (cachedCostume) return cachedCostume;

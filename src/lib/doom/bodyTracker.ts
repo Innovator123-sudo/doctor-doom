@@ -1,4 +1,10 @@
-import { extractDoomBodyFit, type DoomBodyFit, type PoseLandmark } from '@/lib/tryon/doomArmor';
+import {
+  extractDoomBodyFit,
+  type BodyClothMeasurements,
+  type DoomBodyFit,
+  type PoseLandmark,
+} from '@/lib/doom/bodyFit';
+import { clamp } from '@/lib/utils';
 
 type PoseVideoRunner = {
   detectForVideo: (
@@ -19,36 +25,29 @@ type SegmentVideoRunner = {
   close?: () => void;
 };
 
-type PoseImageRunner = {
-  detect: (image: TexImageSource) => { landmarks?: PoseLandmark[][] };
-  close?: () => void;
-};
-
-type SegmentImageRunner = {
-  segment: (image: TexImageSource) => {
-    confidenceMasks?: { width: number; height: number; getAsFloat32Array: () => Float32Array; close?: () => void }[];
-    categoryMask?: { close?: () => void };
-  };
-  close?: () => void;
-};
-
 export interface BodyScanFrame {
   fit: DoomBodyFit;
+  measurements: BodyClothMeasurements;
   landmarks: PoseLandmark[] | null;
   personFound: boolean;
   confidence: number;
   maskCanvas: HTMLCanvasElement;
   contourCanvas: HTMLCanvasElement;
-  ambientLuma: number;
-  ambientWarmth: number;
+}
+
+function rgbToHex(r: number, g: number, b: number) {
+  return (
+    '#' +
+    [r, g, b]
+      .map((x) => clamp(Math.round(x), 0, 255).toString(16).padStart(2, '0'))
+      .join('')
+  );
 }
 
 export class DoomBodyTracker {
   private fileset: unknown = null;
   private poseVideo: PoseVideoRunner | null = null;
   private segVideo: SegmentVideoRunner | null = null;
-  private poseImage: PoseImageRunner | null = null;
-  private segImage: SegmentImageRunner | null = null;
   private loadingPromise: Promise<void> | null = null;
   private smoothed: PoseLandmark[] | null = null;
   private lastPoseAt = 0;
@@ -59,7 +58,7 @@ export class DoomBodyTracker {
   private contourCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private prevMaskArr: Float32Array | null = null;
 
-  async init(mode: 'VIDEO' | 'IMAGE' = 'VIDEO'): Promise<boolean> {
+  async init(): Promise<boolean> {
     if (typeof window === 'undefined') return false;
     if (!this.loadingPromise) {
       this.loadingPromise = (async () => {
@@ -71,76 +70,50 @@ export class DoomBodyTracker {
     const vision = await import('@mediapipe/tasks-vision');
     const fileset = this.fileset as Parameters<typeof vision.PoseLandmarker.createFromOptions>[0];
 
-    if (mode === 'VIDEO') {
-      if (!this.poseVideo) {
-        this.poseVideo = await this.createPose(vision, fileset, 'VIDEO');
-      }
-      if (!this.segVideo) {
-        this.segVideo = await this.createSeg(vision, fileset, 'VIDEO');
-      }
-      return Boolean(this.poseVideo || this.segVideo);
-    }
-
-    if (!this.poseImage) {
-      this.poseImage = await this.createPose(vision, fileset, 'IMAGE');
-    }
-    if (!this.segImage) {
-      this.segImage = await this.createSeg(vision, fileset, 'IMAGE');
-    }
-    return Boolean(this.poseImage || this.segImage);
-  }
-
-  private async createPose(
-    vision: typeof import('@mediapipe/tasks-vision'),
-    fileset: Parameters<typeof vision.PoseLandmarker.createFromOptions>[0],
-    runningMode: 'VIDEO' | 'IMAGE',
-  ) {
-    const opts = (delegate: 'GPU' | 'CPU') => ({
-      baseOptions: { modelAssetPath: '/mediapipe/models/pose_landmarker_lite.task', delegate },
-      runningMode,
-      numPoses: 1,
-      minPoseDetectionConfidence: 0.42,
-      minPosePresenceConfidence: 0.42,
-      minTrackingConfidence: 0.42,
-      outputSegmentationMasks: false,
-    });
-    try {
-      return (await vision.PoseLandmarker.createFromOptions(fileset, opts('GPU'))) as never;
-    } catch {
+    if (!this.poseVideo) {
+      const opts = (delegate: 'GPU' | 'CPU') => ({
+        baseOptions: { modelAssetPath: '/mediapipe/models/pose_landmarker_lite.task', delegate },
+        runningMode: 'VIDEO' as const,
+        numPoses: 1,
+        minPoseDetectionConfidence: 0.42,
+        minPosePresenceConfidence: 0.42,
+        minTrackingConfidence: 0.42,
+        outputSegmentationMasks: false,
+      });
       try {
-        return (await vision.PoseLandmarker.createFromOptions(fileset, opts('CPU'))) as never;
+        this.poseVideo = (await vision.PoseLandmarker.createFromOptions(fileset, opts('GPU'))) as never;
       } catch {
-        return null;
+        try {
+          this.poseVideo = (await vision.PoseLandmarker.createFromOptions(fileset, opts('CPU'))) as never;
+        } catch {
+          this.poseVideo = null;
+        }
       }
     }
-  }
 
-  private async createSeg(
-    vision: typeof import('@mediapipe/tasks-vision'),
-    fileset: Parameters<typeof vision.ImageSegmenter.createFromOptions>[0],
-    runningMode: 'VIDEO' | 'IMAGE',
-  ) {
-    const opts = (delegate: 'GPU' | 'CPU') => ({
-      baseOptions: { modelAssetPath: '/mediapipe/models/selfie_segmenter.tflite', delegate },
-      runningMode,
-      outputCategoryMask: false,
-      outputConfidenceMasks: true,
-    });
-    try {
-      return (await vision.ImageSegmenter.createFromOptions(fileset, opts('GPU'))) as never;
-    } catch {
+    if (!this.segVideo) {
+      const opts = (delegate: 'GPU' | 'CPU') => ({
+        baseOptions: { modelAssetPath: '/mediapipe/models/selfie_segmenter.tflite', delegate },
+        runningMode: 'VIDEO' as const,
+        outputCategoryMask: false,
+        outputConfidenceMasks: true,
+      });
       try {
-        return (await vision.ImageSegmenter.createFromOptions(fileset, opts('CPU'))) as never;
+        this.segVideo = (await vision.ImageSegmenter.createFromOptions(fileset, opts('GPU'))) as never;
       } catch {
-        return null;
+        try {
+          this.segVideo = (await vision.ImageSegmenter.createFromOptions(fileset, opts('CPU'))) as never;
+        } catch {
+          this.segVideo = null;
+        }
       }
     }
+
+    return Boolean(this.poseVideo || this.segVideo);
   }
 
-  isReady(mode: 'VIDEO' | 'IMAGE' = 'VIDEO'): boolean {
-    return mode === 'VIDEO'
-      ? Boolean(this.poseVideo || this.segVideo)
-      : Boolean(this.poseImage || this.segImage);
+  isReady(): boolean {
+    return Boolean(this.poseVideo || this.segVideo);
   }
 
   resetSmoothing() {
@@ -202,7 +175,7 @@ export class DoomBodyTracker {
       maskCtx.beginPath();
       maskCtx.ellipse(width * 0.5, height * 0.52, width * 0.3, height * 0.42, 0, 0, Math.PI * 2);
       maskCtx.fill();
-      return { bounds: fallback, personCoverage: 0.35 };
+      return { bounds: fallback, personCoverage: 0.32 };
     }
 
     small.width = mw;
@@ -215,12 +188,11 @@ export class DoomBodyTracker {
       this.prevMaskArr = new Float32Array(conf);
     } else {
       for (let i = 0; i < conf.length; i += 1) {
-        this.prevMaskArr[i] = this.prevMaskArr[i] * 0.35 + conf[i] * 0.65;
+        this.prevMaskArr[i] = this.prevMaskArr[i] * 0.32 + conf[i] * 0.68;
       }
     }
     const vals = this.prevMaskArr;
 
-    // Detect if model returned inverted background probability
     let centerSum = 0;
     let centerN = 0;
     let edgeSum = 0;
@@ -275,7 +247,6 @@ export class DoomBodyTracker {
     maskCtx.drawImage(small, 0, 0, width, height);
     maskCtx.filter = 'none';
 
-    // Draw glowing emerald scan contour at contourCanvas resolution
     contourCtx.drawImage(small, 0, 0, cw, ch);
     const cData = contourCtx.getImageData(0, 0, cw, ch);
     const cd = cData.data;
@@ -300,7 +271,7 @@ export class DoomBodyTracker {
             ed[o] = 45;
             ed[o + 1] = 225;
             ed[o + 2] = 135;
-            ed[o + 3] = y % 5 === 0 ? 34 : 12;
+            ed[o + 3] = y % 5 === 0 ? 32 : 10;
           }
         }
       }
@@ -320,66 +291,133 @@ export class DoomBodyTracker {
     return { bounds, personCoverage: sum / Math.max(1, conf.length) };
   }
 
-  private sampleLight(canvas: HTMLCanvasElement): { luma: number; warmth: number } {
+  /**
+   * Measures user clothing color/brightness (upper chest + lower waist/legs),
+   * ambient brightness/warmth, horizontal facial key-light direction, and body dimensions.
+   */
+  private measureBodyAndCloth(canvas: HTMLCanvasElement, fit: DoomBodyFit): BodyClothMeasurements {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return { luma: 0.55, warmth: 0 };
     const w = canvas.width;
     const h = canvas.height;
+    const fallback: BodyClothMeasurements = {
+      heightCoveragePct: Math.round((fit.bounds.h / Math.max(1, h)) * 100),
+      estimatedHeightCm: 174,
+      shoulderSpanPx: Math.round(fit.shoulderWidth),
+      faceWidthPx: Math.round(fit.faceW),
+      faceHeightPx: Math.round(fit.faceH),
+      faceYaw: fit.faceYaw,
+      lightBiasX: 0,
+      ambientLuma: 0.55,
+      ambientWarmth: 0,
+      upperClothHex: '#2c353d',
+      upperClothLuma: 0.35,
+      lowerClothHex: '#1f242c',
+      lowerClothLuma: 0.25,
+    };
+    if (!ctx) return fallback;
+
     const img = ctx.getImageData(0, 0, w, h).data;
-    const step = Math.max(1, Math.floor((w * h) / 72)) * 4;
+
+    // 1. Sample global ambient light + face left/right key light balance
     let lumaSum = 0;
     let warmSum = 0;
-    let count = 0;
+    let ambN = 0;
+    const step = Math.max(1, Math.floor((w * h) / 72)) * 4;
     for (let i = 0; i < img.length; i += step) {
       const r = img[i];
       const g = img[i + 1];
       const b = img[i + 2];
       lumaSum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
       warmSum += (r - b) / 255;
-      count += 1;
+      ambN += 1;
     }
+
+    const samplePatch = (cx: number, cy: number, rx: number, ry: number) => {
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let sl = 0;
+      let count = 0;
+      const x0 = clamp(Math.round(cx - rx), 0, w - 1);
+      const x1 = clamp(Math.round(cx + rx), 0, w - 1);
+      const y0 = clamp(Math.round(cy - ry), 0, h - 1);
+      const y1 = clamp(Math.round(cy + ry), 0, h - 1);
+      const sx = Math.max(2, Math.round((x1 - x0) / 5));
+      const sy = Math.max(2, Math.round((y1 - y0) / 5));
+      for (let y = y0; y <= y1; y += sy) {
+        for (let x = x0; x <= x1; x += sx) {
+          const o = (y * w + x) * 4;
+          const r = img[o];
+          const g = img[o + 1];
+          const b = img[o + 2];
+          sr += r;
+          sg += g;
+          sb += b;
+          sl += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+          count += 1;
+        }
+      }
+      if (!count) return { hex: '#2a3038', luma: 0.3 };
+      return {
+        hex: rgbToHex(sr / count, sg / count, sb / count),
+        luma: sl / count,
+      };
+    };
+
+    // Left vs right facial lighting direction
+    const leftCheek = samplePatch(fit.eyeMid.x - fit.faceW * 0.24, fit.eyeMid.y + fit.faceH * 0.16, fit.faceW * 0.1, fit.faceH * 0.1);
+    const rightCheek = samplePatch(fit.eyeMid.x + fit.faceW * 0.24, fit.eyeMid.y + fit.faceH * 0.16, fit.faceW * 0.1, fit.faceH * 0.1);
+    const lightBiasX = clamp((rightCheek.luma - leftCheek.luma) * 3.2, -1, 1);
+
+    // Sample upper cloth (mid-chest) and lower cloth (belt/hips/trousers)
+    const upperCenterY = fit.shoulderMid.y + fit.torsoHeight * 0.36;
+    const lowerCenterY = Math.min(h - 14, fit.shoulderMid.y + fit.torsoHeight * 0.92);
+    const upperPatch = samplePatch(fit.shoulderMid.x, upperCenterY, fit.shoulderWidth * 0.24, fit.torsoHeight * 0.16);
+    const lowerPatch = samplePatch(fit.hipMid.x, lowerCenterY, fit.hipWidth * 0.25, fit.torsoHeight * 0.14);
+
+    // Proportions from head-to-shoulder/torso ratio (~head height ≈ 1/7.5 of stature)
+    const headRatio = fit.faceH / Math.max(20, fit.torsoHeight);
+    const estimatedHeightCm = clamp(Math.round(162 + (1 / Math.max(0.28, headRatio)) * 4.8), 156, 194);
+
     return {
-      luma: count ? lumaSum / count : 0.55,
-      warmth: count ? warmSum / count : 0,
+      heightCoveragePct: clamp(Math.round((fit.bounds.h / Math.max(1, h)) * 100), 12, 100),
+      estimatedHeightCm,
+      shoulderSpanPx: Math.round(fit.shoulderWidth),
+      faceWidthPx: Math.round(fit.faceW),
+      faceHeightPx: Math.round(fit.faceH),
+      faceYaw: fit.faceYaw,
+      lightBiasX,
+      ambientLuma: ambN ? lumaSum / ambN : 0.55,
+      ambientWarmth: ambN ? warmSum / ambN : 0,
+      upperClothHex: upperPatch.hex,
+      upperClothLuma: upperPatch.luma,
+      lowerClothHex: lowerPatch.hex,
+      lowerClothLuma: lowerPatch.luma,
     };
   }
 
-  scanFrame(sourceCanvas: HTMLCanvasElement, timestampMs: number, mode: 'VIDEO' | 'IMAGE' = 'VIDEO'): BodyScanFrame {
+  scanFrame(sourceCanvas: HTMLCanvasElement, timestampMs: number): BodyScanFrame {
     const w = sourceCanvas.width;
     const h = sourceCanvas.height;
 
     let rawLandmarks: PoseLandmark[] | null = null;
     try {
-      if (mode === 'VIDEO' && this.poseVideo) {
+      if (this.poseVideo) {
         const res = this.poseVideo.detectForVideo(sourceCanvas, timestampMs);
-        rawLandmarks = res.landmarks?.[0] ?? null;
-      } else if (mode === 'IMAGE' && this.poseImage) {
-        const res = this.poseImage.detect(sourceCanvas);
         rawLandmarks = res.landmarks?.[0] ?? null;
       }
     } catch {
       rawLandmarks = null;
     }
 
-    // Segmentation runs every frame or <= 28ms throttle in video mode
     let conf: Float32Array | null = null;
     let mw = 0;
     let mh = 0;
-    if (mode === 'IMAGE' || timestampMs - this.lastMaskTime >= 24) {
+    if (timestampMs - this.lastMaskTime >= 24) {
       this.lastMaskTime = timestampMs;
       try {
-        if (mode === 'VIDEO' && this.segVideo) {
+        if (this.segVideo) {
           const seg = this.segVideo.segmentForVideo(sourceCanvas, timestampMs);
-          const mask = seg.confidenceMasks?.[0];
-          if (mask) {
-            conf = mask.getAsFloat32Array();
-            mw = mask.width;
-            mh = mask.height;
-            mask.close?.();
-          }
-          seg.categoryMask?.close?.();
-        } else if (mode === 'IMAGE' && this.segImage) {
-          const seg = this.segImage.segment(sourceCanvas);
           const mask = seg.confidenceMasks?.[0];
           if (mask) {
             conf = mask.getAsFloat32Array();
@@ -397,7 +435,7 @@ export class DoomBodyTracker {
     const smoothedLandmarks = this.smoothLandmarks(rawLandmarks, timestampMs);
     const { bounds, personCoverage } = this.updateMasks(conf, mw, mh, w, h);
     const fit = extractDoomBodyFit(smoothedLandmarks, w, h, bounds);
-    const light = this.sampleLight(sourceCanvas);
+    const measurements = this.measureBodyAndCloth(sourceCanvas, fit);
 
     const confidence = smoothedLandmarks
       ? [0, 11, 12].reduce((acc, idx) => acc + (smoothedLandmarks[idx]?.visibility ?? 0.4), 0) / 3
@@ -407,24 +445,19 @@ export class DoomBodyTracker {
 
     return {
       fit,
+      measurements,
       landmarks: smoothedLandmarks,
       personFound: Boolean(smoothedLandmarks) || personCoverage > 0.05,
       confidence,
       maskCanvas: this.maskCanvas!,
       contourCanvas: this.contourCanvas!,
-      ambientLuma: light.luma,
-      ambientWarmth: light.warmth,
     };
   }
 
   dispose() {
     this.poseVideo?.close?.();
     this.segVideo?.close?.();
-    this.poseImage?.close?.();
-    this.segImage?.close?.();
     this.poseVideo = null;
     this.segVideo = null;
-    this.poseImage = null;
-    this.segImage = null;
   }
 }

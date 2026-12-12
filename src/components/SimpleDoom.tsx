@@ -1,41 +1,39 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Download, ImagePlus, RotateCcw } from 'lucide-react';
+import { Download, RotateCcw } from 'lucide-react';
 import { DoomParticles } from '@/components/DoomParticles';
-import { createDemoPortrait } from '@/lib/demoPortrait';
 import { DoomBodyTracker, type BodyScanFrame } from '@/lib/doom/bodyTracker';
 import { forgeDoctorDoomCostume, type ForgedDoomCostume } from '@/lib/doom/costumeForger';
 import { DoomOverlayRenderer } from '@/lib/doom/overlayRenderer';
-import { prepareImage, validateImageFile } from '@/lib/media';
 import { sound } from '@/lib/sound';
-import { loadImage } from '@/lib/utils';
+import { clamp } from '@/lib/utils';
 
-type Stage = 'idle' | 'scanning' | 'creating' | 'overlaying' | 'active';
-type SourceMode = 'camera' | 'photo';
+type Stage =
+  | 'landing'
+  | 'requesting'
+  | 'scanning'
+  | 'dimming'
+  | 'thunder'
+  | 'revealing'
+  | 'done'
+  | 'error';
 
 const STAGE_WIDTH = 480;
 const STAGE_HEIGHT = 640;
 
-const STAGE_LABEL: Record<Exclude<Stage, 'idle' | 'active'>, string> = {
-  scanning: '01 · Scanning Body',
-  creating: '02 · Creating Costume',
-  overlaying: '03 · Overlaying Armor',
-};
+const DIM_MS = 1800;
+const THUNDER_MS = 2850;
+const REVEAL_MS = 4300;
 
-const SCAN_MS = 1650;
-const CREATE_MS = 1550;
-const OVERLAY_MS = 1350;
-
-function drawCoverMirrored(
+function drawVideoCoverMirrored(
   ctx: CanvasRenderingContext2D,
-  source: HTMLVideoElement | HTMLImageElement,
-  srcW: number,
-  srcH: number,
+  video: HTMLVideoElement,
   dstW: number,
   dstH: number,
-  mirror: boolean,
 ) {
+  const srcW = video.videoWidth || dstW;
+  const srcH = video.videoHeight || dstH;
   const srcRatio = srcW / Math.max(1, srcH);
   const dstRatio = dstW / dstH;
   let sx = 0;
@@ -50,45 +48,39 @@ function drawCoverMirrored(
     sy = (srcH - sh) * 0.5;
   }
   ctx.save();
-  if (mirror) {
-    ctx.translate(dstW, 0);
-    ctx.scale(-1, 1);
-  }
-  ctx.drawImage(source, sx, sy, sw, sh, 0, 0, dstW, dstH);
+  ctx.translate(dstW, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, dstW, dstH);
   ctx.restore();
 }
 
 export function SimpleDoom() {
   const displayRef = useRef<HTMLCanvasElement>(null);
   const workRef = useRef<HTMLCanvasElement | null>(null);
+  const snappedFrameRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const photoImgRef = useRef<HTMLImageElement | null>(null);
 
   const trackerRef = useRef<DoomBodyTracker | null>(null);
   const rendererRef = useRef<DoomOverlayRenderer | null>(null);
   const costumeRef = useRef<ForgedDoomCostume | null>(null);
   const scanRef = useRef<BodyScanFrame | null>(null);
 
-  const stageRef = useRef<Stage>('idle');
+  const stageRef = useRef<Stage>('landing');
   const stageStartRef = useRef(0);
-  const sourceModeRef = useRef<SourceMode>('photo');
   const prevTsRef = useRef(0);
   const lastMlAtRef = useRef(0);
-  const forgedChimeRef = useRef(false);
-  const overlayChimeRef = useRef(false);
-  const staticMlDoneRef = useRef(false);
+  const cueFlagsRef = useRef(new Set<string>());
 
-  const [stage, setStage] = useState<Stage>('idle');
-  const [sourceMode, setSourceMode] = useState<SourceMode>('photo');
-  const [cameraReady, setCameraReady] = useState(false);
-  const [status, setStatus] = useState('');
-  const [error, setError] = useState('');
+  const [stage, setStage] = useState<Stage>('landing');
+  const [screenDimOpacity, setScreenDimOpacity] = useState(0);
+  const [stormFlash, setStormFlash] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const setStageSync = useCallback((next: Stage) => {
     stageRef.current = next;
     stageStartRef.current = performance.now();
+    cueFlagsRef.current.clear();
     setStage(next);
   }, []);
 
@@ -96,29 +88,183 @@ export function SimpleDoom() {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
-    setCameraReady(false);
   }, []);
 
-  const loadPhotoUrl = useCallback(async (url: string) => {
-    const img = await loadImage(url);
-    photoImgRef.current = img;
-    scanRef.current = null;
-    staticMlDoneRef.current = false;
-    trackerRef.current?.resetSmoothing();
-  }, []);
+  useEffect(() => {
+    const tracker = new DoomBodyTracker();
+    const renderer = new DoomOverlayRenderer();
+    const work = document.createElement('canvas');
+    work.width = STAGE_WIDTH;
+    work.height = STAGE_HEIGHT;
+    const snapped = document.createElement('canvas');
+    snapped.width = STAGE_WIDTH;
+    snapped.height = STAGE_HEIGHT;
 
-  const startCamera = useCallback(async (userTriggered = false) => {
-    stopCamera();
+    trackerRef.current = tracker;
+    rendererRef.current = renderer;
+    workRef.current = work;
+    snappedFrameRef.current = snapped;
+
+    return () => {
+      stopCamera();
+      sound.stopAmbient(0.2);
+      tracker.dispose();
+    };
+  }, [stopCamera]);
+
+  // Continuous loop handling live camera scanning + dim-by-dim -> thunder -> zone reveal
+  useEffect(() => {
+    let raf = 0;
+
+    const tick = (now: number) => {
+      const display = displayRef.current;
+      const work = workRef.current;
+      const snapped = snappedFrameRef.current;
+      const tracker = trackerRef.current;
+      const renderer = rendererRef.current;
+      const curStage = stageRef.current;
+
+      if (
+        display &&
+        work &&
+        snapped &&
+        tracker &&
+        renderer &&
+        curStage !== 'landing' &&
+        curStage !== 'requesting' &&
+        curStage !== 'error'
+      ) {
+        if (display.width !== STAGE_WIDTH || display.height !== STAGE_HEIGHT) {
+          display.width = STAGE_WIDTH;
+          display.height = STAGE_HEIGHT;
+        }
+        const dCtx = display.getContext('2d');
+        const wCtx = work.getContext('2d', { willReadFrequently: true });
+
+        if (dCtx && wCtx) {
+          const elapsed = now - stageStartRef.current;
+
+          if (curStage === 'scanning') {
+            const video = videoRef.current;
+            if (video && video.readyState >= 2 && video.videoWidth > 0) {
+              drawVideoCoverMirrored(wCtx, video, STAGE_WIDTH, STAGE_HEIGHT);
+            }
+            dCtx.clearRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
+            dCtx.drawImage(work, 0, 0);
+
+            if (now - lastMlAtRef.current >= 26) {
+              lastMlAtRef.current = now;
+              const monoTs = Math.max(prevTsRef.current + 1, Math.round(now));
+              prevTsRef.current = monoTs;
+              scanRef.current = tracker.scanFrame(work, monoTs);
+            }
+            if (scanRef.current) {
+              renderer.drawBodyScanHud(dCtx, scanRef.current, elapsed);
+            }
+          } else if (curStage === 'dimming') {
+            const p = clamp(elapsed / DIM_MS, 0, 1);
+            // Step-by-step whole-screen darkening curve ("black dim by dim")
+            const stepDim = p < 0.34 ? 0.38 : p < 0.68 ? 0.72 : 0.96;
+            setScreenDimOpacity(stepDim);
+
+            // Render snapped photo underneath darkening curtain
+            dCtx.clearRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
+            dCtx.drawImage(snapped, 0, 0);
+            if (scanRef.current) {
+              renderer.drawDramaticStormAndReveal(dCtx, scanRef.current, 'dimming', p);
+            }
+
+            if (elapsed >= DIM_MS) {
+              setScreenDimOpacity(0.97);
+              sound.thunder(0.95, -0.35, 0.22);
+              sound.thunder(1.18, 0.38, 1.12);
+              sound.thunder(1.36, 0.0, 1.96);
+              setStageSync('thunder');
+            }
+          } else if (curStage === 'thunder') {
+            const p = clamp(elapsed / THUNDER_MS, 0, 1);
+            const costume = costumeRef.current ?? forgeDoctorDoomCostume();
+            costumeRef.current = costume;
+
+            // Brief ambient lightning flash on screen backdrop synced with bolts
+            const isStrike =
+              (p > 0.08 && p < 0.16) || (p > 0.40 && p < 0.48) || (p > 0.70 && p < 0.79);
+            setStormFlash(isStrike);
+
+            if (scanRef.current) {
+              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed);
+              renderer.drawDramaticStormAndReveal(dCtx, scanRef.current, 'thunder', p);
+            }
+
+            if (elapsed >= THUNDER_MS) {
+              setStormFlash(false);
+              sound.emberSparkle();
+              setStageSync('revealing');
+            }
+          } else if (curStage === 'revealing') {
+            const p = clamp(elapsed / REVEAL_MS, 0, 1);
+            const costume = costumeRef.current ?? forgeDoctorDoomCostume();
+            costumeRef.current = costume;
+
+            // Lift outer page darkness gradually after face/upper/lower spotlights finish
+            const liftOuter = p > 0.65 ? (p - 0.65) / 0.35 : 0;
+            setScreenDimOpacity(0.96 * (1 - liftOuter));
+
+            if (p >= 0.32 && !cueFlagsRef.current.has('upper')) {
+              cueFlagsRef.current.add('upper');
+              sound.zoneIgnite(2);
+            }
+            if (p >= 0.66 && !cueFlagsRef.current.has('lower')) {
+              cueFlagsRef.current.add('lower');
+              sound.reveal();
+              sound.stopAmbient(1.4);
+            }
+
+            if (scanRef.current) {
+              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed);
+              renderer.drawDramaticStormAndReveal(dCtx, scanRef.current, 'revealing', p);
+            }
+
+            if (elapsed >= REVEAL_MS) {
+              setScreenDimOpacity(0);
+              setStageSync('done');
+            }
+          } else if (curStage === 'done') {
+            const costume = costumeRef.current ?? forgeDoctorDoomCostume();
+            costumeRef.current = costume;
+            if (scanRef.current) {
+              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed);
+            }
+          }
+        }
+      }
+
+      raf = window.requestAnimationFrame(tick);
+    };
+
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [setStageSync]);
+
+  // Only ask camera permission when the user clicks "Convert to Doom"
+  const handleConvertToDoom = useCallback(async () => {
+    sound.ensure();
+    sound.pop();
+    setErrorMsg('');
+    setScreenDimOpacity(0);
+    setStormFlash(false);
+    setStageSync('requesting');
+
     if (
       typeof window === 'undefined' ||
       !navigator.mediaDevices?.getUserMedia ||
       !window.isSecureContext
     ) {
-      if (userTriggered) {
-        setError('Camera requires HTTPS. Tap Photo to upload an image instead.');
-      }
-      return false;
+      setErrorMsg('Camera access requires HTTPS or a supported browser.');
+      setStageSync('error');
+      return;
     }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -132,245 +278,54 @@ export function SimpleDoom() {
       const video = videoRef.current;
       if (video) {
         video.srcObject = stream;
-        await video.play().catch(() => undefined);
+        await video.play();
       }
-      setCameraReady(true);
-      sourceModeRef.current = 'camera';
-      setSourceMode('camera');
-      scanRef.current = null;
       trackerRef.current?.resetSmoothing();
-      setError('');
-      // Pre-warm live tracker models smoothly
-      void trackerRef.current?.init('VIDEO');
-      return true;
+      scanRef.current = null;
+      setStageSync('scanning');
+      void trackerRef.current?.init();
     } catch {
-      if (userTriggered) {
-        setError('Camera permission was blocked. Tap Photo to upload your picture.');
-      }
-      return false;
+      setErrorMsg('Camera permission is needed to scan your body and clothing.');
+      setStageSync('error');
     }
-  }, [stopCamera]);
-
-  // Boot tracker, demo fallback portrait, and attempt camera body mirror
-  useEffect(() => {
-    let active = true;
-    const tracker = new DoomBodyTracker();
-    const renderer = new DoomOverlayRenderer();
-    const work = document.createElement('canvas');
-    work.width = STAGE_WIDTH;
-    work.height = STAGE_HEIGHT;
-
-    trackerRef.current = tracker;
-    rendererRef.current = renderer;
-    workRef.current = work;
-
-    const boot = async () => {
-      try {
-        const demoUrl = createDemoPortrait();
-        if (active) await loadPhotoUrl(demoUrl);
-      } catch {
-        // ignore if demo fallback fails
-      }
-      if (!active) return;
-      await startCamera(false);
-      void tracker.init('VIDEO');
-    };
-    void boot();
-
-    return () => {
-      active = false;
-      stopCamera();
-      tracker.dispose();
-    };
-  }, [loadPhotoUrl, startCamera, stopCamera]);
-
-  // Continuous 60fps stage render & scan -> create -> overlay state machine loop
-  useEffect(() => {
-    let raf = 0;
-
-    const tick = (now: number) => {
-      const display = displayRef.current;
-      const work = workRef.current;
-      const tracker = trackerRef.current;
-      const renderer = rendererRef.current;
-      if (!display || !work || !tracker || !renderer) {
-        raf = window.requestAnimationFrame(tick);
-        return;
-      }
-
-      if (display.width !== STAGE_WIDTH || display.height !== STAGE_HEIGHT) {
-        display.width = STAGE_WIDTH;
-        display.height = STAGE_HEIGHT;
-      }
-
-      const dCtx = display.getContext('2d');
-      const wCtx = work.getContext('2d', { willReadFrequently: true });
-      if (!dCtx || !wCtx) {
-        raf = window.requestAnimationFrame(tick);
-        return;
-      }
-
-      // 1. Draw current source (mirrored 3:4 camera or uploaded portrait) into work buffer
-      const video = videoRef.current;
-      const useCam =
-        sourceModeRef.current === 'camera' &&
-        Boolean(video && video.readyState >= 2 && video.videoWidth > 0);
-
-      if (useCam && video) {
-        drawCoverMirrored(
-          wCtx,
-          video,
-          video.videoWidth,
-          video.videoHeight,
-          STAGE_WIDTH,
-          STAGE_HEIGHT,
-          true,
-        );
-      } else if (photoImgRef.current) {
-        const img = photoImgRef.current;
-        drawCoverMirrored(
-          wCtx,
-          img,
-          img.naturalWidth,
-          img.naturalHeight,
-          STAGE_WIDTH,
-          STAGE_HEIGHT,
-          false,
-        );
-      } else {
-        wCtx.fillStyle = '#082617';
-        wCtx.fillRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
-      }
-
-      // Copy raw video/photo to display canvas before applying scan/overlay passes
-      dCtx.clearRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
-      dCtx.drawImage(work, 0, 0);
-
-      const curStage = stageRef.current;
-      const elapsed = now - stageStartRef.current;
-
-      // 2. Run MediaPipe body scanner/tracker whenever scanning, creating, overlaying, or active
-      const trackMode = useCam ? 'VIDEO' : 'IMAGE';
-      const mlReady = tracker.isReady(trackMode);
-      if (curStage !== 'idle') {
-        const shouldScanCam = useCam && now - lastMlAtRef.current >= 28;
-        const needStaticScan = !useCam && (!scanRef.current || (!staticMlDoneRef.current && mlReady));
-        if (shouldScanCam || needStaticScan) {
-          lastMlAtRef.current = now;
-          const monoTs = Math.max(prevTsRef.current + 1, Math.round(now));
-          prevTsRef.current = monoTs;
-          scanRef.current = tracker.scanFrame(work, monoTs, trackMode);
-          if (!useCam && mlReady) staticMlDoneRef.current = true;
-        }
-      }
-
-      const scan = scanRef.current;
-
-      // 3. Sequential Doctor Doom pipeline rendering
-      if (curStage === 'scanning') {
-        if (scan) {
-          renderer.drawBodyScan(dCtx, scan, elapsed);
-        }
-        if (elapsed >= SCAN_MS && (mlReady || elapsed >= 3400)) {
-          // Synthesize realistic wool/steel/gold costume sprites & transition to Step 2
-          costumeRef.current = forgeDoctorDoomCostume();
-          if (!forgedChimeRef.current) {
-            forgedChimeRef.current = true;
-            sound.emberSparkle();
-          }
-          setStageSync('creating');
-          setStatus('Forging Latverian armor & cloak…');
-        }
-      } else if (curStage === 'creating') {
-        const p = Math.min(1, elapsed / CREATE_MS);
-        if (scan) {
-          renderer.drawCostumeForge(dCtx, scan, p, elapsed);
-        }
-        if (elapsed >= CREATE_MS) {
-          if (!overlayChimeRef.current) {
-            overlayChimeRef.current = true;
-            sound.whoosh();
-          }
-          setStageSync('overlaying');
-          setStatus('Applying costume overlay…');
-        }
-      } else if (curStage === 'overlaying') {
-        const p = Math.min(1, elapsed / OVERLAY_MS);
-        const costume = costumeRef.current ?? forgeDoctorDoomCostume();
-        costumeRef.current = costume;
-        if (scan) {
-          renderer.drawDoomOverlay(dCtx, scan, costume, p, elapsed);
-        }
-        if (elapsed >= OVERLAY_MS) {
-          sound.reveal();
-          setStageSync('active');
-          setStatus('');
-        }
-      } else if (curStage === 'active') {
-        const costume = costumeRef.current ?? forgeDoctorDoomCostume();
-        costumeRef.current = costume;
-        if (scan) {
-          renderer.drawDoomOverlay(dCtx, scan, costume, 1, elapsed);
-        }
-      }
-
-      raf = window.requestAnimationFrame(tick);
-    };
-
-    raf = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(raf);
   }, [setStageSync]);
 
-  const onFile = useCallback(
-    async (file: File | undefined) => {
-      if (!file) return;
-      const problem = validateImageFile(file);
-      if (problem) {
-        setError(problem);
-        return;
-      }
-      setError('');
-      setStatus('Preparing portrait…');
-      try {
-        const prepared = await prepareImage(file, 1500);
-        stopCamera();
-        sourceModeRef.current = 'photo';
-        setSourceMode('photo');
-        await loadPhotoUrl(prepared.dataUrl);
-        setStageSync('idle');
-        setStatus('');
-      } catch (caught) {
-        setStatus('');
-        setError(caught instanceof Error ? caught.message : 'That image could not be read.');
-      }
-      if (fileRef.current) fileRef.current.value = '';
-    },
-    [loadPhotoUrl, setStageSync, stopCamera],
-  );
-
-  const startDoomTransform = useCallback(async () => {
-    const cur = stageRef.current;
-    if (cur === 'scanning' || cur === 'creating' || cur === 'overlaying') return;
-
-    setError('');
-    forgedChimeRef.current = false;
-    overlayChimeRef.current = false;
-    sound.pop();
-    setStatus('Scanning your body…');
-    setStageSync('scanning');
-
+  const handleSnap = useCallback(() => {
+    const work = workRef.current;
+    const snapped = snappedFrameRef.current;
     const tracker = trackerRef.current;
-    if (tracker) {
-      const mode = sourceModeRef.current === 'camera' && cameraReady ? 'VIDEO' : 'IMAGE';
-      await tracker.init(mode);
-      if (mode === 'IMAGE') {
-        scanRef.current = null;
-        staticMlDoneRef.current = false;
-      }
-    }
-  }, [cameraReady, setStageSync]);
+    if (!work || !snapped || !tracker) return;
 
-  const saveSnapshot = useCallback(() => {
+    const sCtx = snapped.getContext('2d');
+    if (sCtx) {
+      sCtx.clearRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
+      sCtx.drawImage(work, 0, 0);
+    }
+
+    // Lock exact body, face & cloth measurements from snapped frame
+    const monoTs = Math.max(prevTsRef.current + 1, Math.round(performance.now()));
+    prevTsRef.current = monoTs;
+    scanRef.current = tracker.scanFrame(snapped, monoTs);
+    costumeRef.current = forgeDoctorDoomCostume();
+
+    stopCamera();
+    sound.shutter();
+    sound.startStorm();
+    sound.thunder(0.55, -0.4, 0.25);
+    setStageSync('dimming');
+  }, [setStageSync, stopCamera]);
+
+  const handleReset = useCallback(() => {
+    sound.stopAmbient(0.25);
+    sound.click();
+    stopCamera();
+    setScreenDimOpacity(0);
+    setStormFlash(false);
+    setErrorMsg('');
+    setStageSync('landing');
+  }, [setStageSync, stopCamera]);
+
+  const handleSave = useCallback(() => {
     const canvas = displayRef.current;
     if (!canvas) return;
     sound.shutter();
@@ -380,112 +335,122 @@ export function SimpleDoom() {
     link.click();
   }, []);
 
-  const resetToScan = useCallback(() => {
-    sound.click();
-    setStageSync('idle');
-    setStatus('');
-  }, [setStageSync]);
+  const particleMode =
+    stage === 'landing'
+      ? 'landing'
+      : stage === 'scanning' || stage === 'dimming' || stage === 'thunder' || stage === 'revealing'
+        ? 'working'
+        : stage === 'done'
+          ? 'doom'
+          : 'idle';
 
-  const working = stage === 'scanning' || stage === 'creating' || stage === 'overlaying';
-  const isDoom = stage === 'active';
-  const particleMode = working ? 'working' : isDoom ? 'doom' : 'idle';
+  const showStage =
+    stage === 'scanning' ||
+    stage === 'dimming' ||
+    stage === 'thunder' ||
+    stage === 'revealing' ||
+    stage === 'done';
+
+  const isStormCinematic = stage === 'dimming' || stage === 'thunder' || stage === 'revealing';
 
   return (
-    <main className={`doom${working ? ' is-working' : ''}${isDoom ? ' is-doom' : ''}`}>
+    <main className={`doom${isStormCinematic ? ' is-storm' : ''}${stage === 'done' ? ' is-doom' : ''}`}>
       <div className="doom__aura" aria-hidden="true" />
       <DoomParticles mode={particleMode} />
+      <div
+        className={`doom__curtain${stormFlash ? ' is-flash' : ''}`}
+        style={{ opacity: screenDimOpacity }}
+        aria-hidden="true"
+      />
       <div className="doom__grain" aria-hidden="true" />
 
-      <section className="doom__panel" aria-labelledby="doom-title">
-        <h1 id="doom-title" className="doom__title">
-          <em>Doctor Doom</em>
-        </h1>
+      <video ref={videoRef} className="doom__video" playsInline muted autoPlay aria-hidden="true" />
 
-        <div className={`doom__frame${working ? ' is-working' : ''}${isDoom ? ' is-doom' : ''}`}>
-          <input
-            ref={fileRef}
-            id="doom-photo"
-            className="doom__file"
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            onChange={(e) => void onFile(e.target.files?.[0])}
-            disabled={working}
-          />
-          <video ref={videoRef} className="doom__video" playsInline muted autoPlay aria-hidden="true" />
+      <section className="doom__panel" aria-label="Convert to Doctor Doom">
+        {stage === 'landing' ? (
+          <div className="doom__hero">
+            <h1 className="doom__title">
+              <em>Doctor Doom</em>
+            </h1>
+            <button
+              type="button"
+              className="doom__button"
+              onClick={() => void handleConvertToDoom()}
+            >
+              <span className="doom__button-label">Convert to Doom</span>
+            </button>
+          </div>
+        ) : null}
 
-          <div className="doom__portrait">
-            <canvas
-              ref={displayRef}
-              className="doom__canvas"
-              aria-label="Live camera body scanner and Doctor Doom costume overlay"
-            />
+        {stage === 'requesting' ? (
+          <div className="doom__hero">
+            <p className="doom__status-msg">Allow camera access to scan your body…</p>
+          </div>
+        ) : null}
 
-            {working ? (
-              <span className="doom__stage-pill" aria-live="polite">
-                {STAGE_LABEL[stage]}
-              </span>
-            ) : null}
+        {stage === 'error' ? (
+          <div className="doom__hero">
+            <p className="doom__error">{errorMsg}</p>
+            <button
+              type="button"
+              className="doom__button"
+              onClick={() => void handleConvertToDoom()}
+            >
+              <span className="doom__button-label">Convert to Doom</span>
+            </button>
+          </div>
+        ) : null}
 
-            <div className="doom__frame-tools">
-              {sourceMode === 'photo' ? (
-                <button
-                  type="button"
-                  className="doom__tool-pill"
-                  onClick={() => void startCamera(true)}
-                  disabled={working}
-                  title="Use live camera"
-                >
-                  <Camera size={13} strokeWidth={1.8} />
-                  <span>Camera</span>
-                </button>
-              ) : null}
-              <label className="doom__tool-pill" htmlFor="doom-photo" title="Upload a photo">
-                <ImagePlus size={13} strokeWidth={1.8} />
-                <span>Photo</span>
-              </label>
+        {showStage ? (
+          <>
+            <div className={`doom__frame${stage === 'done' ? ' is-doom' : ''}`}>
+              <div className="doom__portrait">
+                <canvas
+                  ref={displayRef}
+                  className="doom__canvas"
+                  aria-label="Doctor Doom body scan and transformation"
+                />
+                {stage === 'done' ? (
+                  <div className="doom__frame-top-actions">
+                    <button
+                      type="button"
+                      className="doom__icon-btn"
+                      onClick={handleReset}
+                      aria-label="Reset"
+                      title="Reset"
+                    >
+                      <RotateCcw size={14} strokeWidth={1.9} />
+                    </button>
+                    <button
+                      type="button"
+                      className="doom__icon-btn"
+                      onClick={handleSave}
+                      aria-label="Download Doctor Doom photo"
+                      title="Save photo"
+                    >
+                      <Download size={14} strokeWidth={1.9} />
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             </div>
 
-            {isDoom ? (
-              <div className="doom__frame-top-actions">
-                <button
-                  type="button"
-                  className="doom__icon-btn"
-                  onClick={resetToScan}
-                  aria-label="Reset view"
-                  title="Reset"
-                >
-                  <RotateCcw size={14} strokeWidth={1.9} />
-                </button>
-                <button
-                  type="button"
-                  className="doom__icon-btn"
-                  onClick={saveSnapshot}
-                  aria-label="Download snapshot"
-                  title="Save photo"
-                >
-                  <Download size={14} strokeWidth={1.9} />
-                </button>
-              </div>
+            {stage === 'scanning' ? (
+              <button type="button" className="doom__button" onClick={handleSnap}>
+                <span className="doom__button-label">Snap</span>
+              </button>
             ) : null}
-          </div>
-        </div>
 
-        <button
-          type="button"
-          className="doom__button"
-          onClick={() => void startDoomTransform()}
-          disabled={working}
-          aria-busy={working}
-        >
-          <span className="doom__button-label">
-            {working ? STAGE_LABEL[stage] : 'Turn into Doctor Doom'}
-          </span>
-        </button>
-
-        {error || status ? (
-          <p className="doom__hint" aria-live="polite">
-            {error ? <span className="doom__error">{error}</span> : status}
-          </p>
+            {stage === 'done' ? (
+              <button
+                type="button"
+                className="doom__button"
+                onClick={() => void handleConvertToDoom()}
+              >
+                <span className="doom__button-label">Convert to Doom</span>
+              </button>
+            ) : null}
+          </>
         ) : null}
       </section>
     </main>
