@@ -439,9 +439,9 @@ export class DoomOverlayRenderer {
     if (!sCtx) return;
     sCtx.clearRect(0, 0, w, h);
 
-    const brightness = clamp(0.76 + measurements.ambientLuma * 0.42, 0.76, 1.12);
     sCtx.save();
-    sCtx.filter = `brightness(${brightness.toFixed(2)}) contrast(1.04) blur(0.35px)`;
+    sCtx.imageSmoothingEnabled = true;
+    sCtx.imageSmoothingQuality = 'high';
 
     if (realAssets) {
       // 1. Studio-Photographed Articulated Titanium Thighs, Knees, Shins & Boots (strictly when full legs are visible!)
@@ -467,9 +467,9 @@ export class DoomOverlayRenderer {
 
       const hoodScaleRaw = Math.max(
         fit.eyeDist / (0.21465 * 460),
-        ((fit.faceW * 0.84) / (0.4982 * 460)) * 0.95,
+        ((fit.faceW * 0.92) / (0.4982 * 460)),
       );
-      const hoodScale = clamp(Math.min(hoodScaleRaw, (sw * 1.14) / 460), 0.20, 2.3);
+      const hoodScale = clamp(Math.min(hoodScaleRaw, (sw * 1.18) / 460), 0.20, 2.3);
       const hoodBotYEst = fit.eyeMid.y + 0.34 * 560 * hoodScale;
       const collarOpeningY = shoulderMid.y - torsoDrawH * 0.04;
 
@@ -543,11 +543,21 @@ export class DoomOverlayRenderer {
           x: arm.shoulder.x + shVecX * armOutShift * outSign,
           y: arm.shoulder.y + shVecY * armOutShift * outSign,
         };
-        if (arm.shoulder.visible || arm.elbow.visible) {
-          drawArmPhotoPiece(sCtx, realAssets.armUpper, sh, arm.elbow, armUpperW, 0.18, 0.16, flipX);
+        const elbowVisible = arm.elbow.visible && arm.elbow.y < h * 0.98;
+        const wristVisible = arm.wrist.visible && arm.wrist.y < h * 0.98;
+        // If lower arm is off-camera or folded tightly inward onto chest, hang upper arm cleanly outside torso
+        const tuckedInward =
+          elbowVisible && Math.abs(arm.elbow.x - shoulderMid.x) < sw * 0.28 && arm.elbow.y > sh.y + sw * 0.1;
+        const elbowTarget =
+          elbowVisible && !tuckedInward
+            ? arm.elbow
+            : { x: sh.x + outSign * sw * 0.1, y: sh.y + th * 0.48, visible: arm.shoulder.visible };
+
+        if (arm.shoulder.visible || elbowVisible) {
+          drawArmPhotoPiece(sCtx, realAssets.armUpper, sh, elbowTarget, armUpperW, 0.18, 0.16, flipX);
         }
-        if (arm.elbow.visible || arm.wrist.visible) {
-          drawArmPhotoPiece(sCtx, realAssets.armForearm, arm.elbow, arm.wrist, armForearmW, 0.12, 0.44, flipX);
+        if ((elbowVisible || wristVisible) && !tuckedInward) {
+          drawArmPhotoPiece(sCtx, realAssets.armForearm, elbowTarget, arm.wrist, armForearmW, 0.12, 0.44, flipX);
         }
       });
       sCtx.restore();
@@ -596,15 +606,22 @@ export class DoomOverlayRenderer {
         sCtx.restore();
       }
 
-      // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
-      if (Math.abs(measurements.ambientWarmth) > 0.06) {
+      // Fast hardware room exposure + color warmth calibration matching dim or warm bedrooms smoothly
+      const darknessAlpha = clamp(0.42 - measurements.ambientLuma * 0.82, 0, 0.34);
+      if (darknessAlpha > 0.02 || Math.abs(measurements.ambientWarmth) > 0.06) {
         sCtx.save();
-        sCtx.fillStyle =
-          measurements.ambientWarmth > 0
-            ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
-            : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
         sCtx.globalCompositeOperation = 'source-atop';
-        sCtx.fillRect(0, 0, w, h);
+        if (darknessAlpha > 0.02) {
+          sCtx.fillStyle = `rgba(2, 8, 5, ${darknessAlpha.toFixed(3)})`;
+          sCtx.fillRect(0, 0, w, h);
+        }
+        if (Math.abs(measurements.ambientWarmth) > 0.06) {
+          sCtx.fillStyle =
+            measurements.ambientWarmth > 0
+              ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
+              : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
+          sCtx.fillRect(0, 0, w, h);
+        }
         sCtx.restore();
       }
     } else {

@@ -60,59 +60,70 @@ export class DoomBodyTracker {
   private maskCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private contourCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private prevMaskArr: Float32Array | null = null;
+  private initPromise: Promise<boolean> | null = null;
 
   async init(): Promise<boolean> {
     if (typeof window === 'undefined') return false;
-    if (!this.loadingPromise) {
-      this.loadingPromise = (async () => {
-        const vision = await import('@mediapipe/tasks-vision');
-        this.fileset = await vision.FilesetResolver.forVisionTasks('/mediapipe/wasm');
-      })();
-    }
-    await this.loadingPromise;
-    const vision = await import('@mediapipe/tasks-vision');
-    const fileset = this.fileset as Parameters<typeof vision.PoseLandmarker.createFromOptions>[0];
+    if (this.poseVideo || this.segVideo) return true;
+    if (this.initPromise) return this.initPromise;
 
-    if (!this.poseVideo) {
-      const opts = (delegate: 'GPU' | 'CPU') => ({
-        baseOptions: { modelAssetPath: '/mediapipe/models/pose_landmarker_lite.task', delegate },
-        runningMode: 'VIDEO' as const,
-        numPoses: 1,
-        minPoseDetectionConfidence: 0.22,
-        minPosePresenceConfidence: 0.22,
-        minTrackingConfidence: 0.22,
-        outputSegmentationMasks: false,
-      });
-      try {
-        this.poseVideo = (await vision.PoseLandmarker.createFromOptions(fileset, opts('GPU'))) as never;
-      } catch {
+    this.initPromise = (async () => {
+      if (!this.loadingPromise) {
+        this.loadingPromise = (async () => {
+          const vision = await import('@mediapipe/tasks-vision');
+          this.fileset = await vision.FilesetResolver.forVisionTasks('/mediapipe/wasm');
+        })();
+      }
+      await this.loadingPromise;
+      const vision = await import('@mediapipe/tasks-vision');
+      const fileset = this.fileset as Parameters<typeof vision.PoseLandmarker.createFromOptions>[0];
+
+      if (!this.poseVideo) {
+        const opts = (delegate: 'GPU' | 'CPU') => ({
+          baseOptions: { modelAssetPath: '/mediapipe/models/pose_landmarker_lite.task', delegate },
+          runningMode: 'VIDEO' as const,
+          numPoses: 1,
+          minPoseDetectionConfidence: 0.22,
+          minPosePresenceConfidence: 0.22,
+          minTrackingConfidence: 0.22,
+          outputSegmentationMasks: false,
+        });
         try {
-          this.poseVideo = (await vision.PoseLandmarker.createFromOptions(fileset, opts('CPU'))) as never;
+          this.poseVideo = (await vision.PoseLandmarker.createFromOptions(fileset, opts('GPU'))) as never;
         } catch {
-          this.poseVideo = null;
+          try {
+            this.poseVideo = (await vision.PoseLandmarker.createFromOptions(fileset, opts('CPU'))) as never;
+          } catch {
+            this.poseVideo = null;
+          }
         }
       }
-    }
 
-    if (!this.segVideo) {
-      const opts = (delegate: 'GPU' | 'CPU') => ({
-        baseOptions: { modelAssetPath: '/mediapipe/models/selfie_segmenter.tflite', delegate },
-        runningMode: 'VIDEO' as const,
-        outputCategoryMask: false,
-        outputConfidenceMasks: true,
-      });
-      try {
-        this.segVideo = (await vision.ImageSegmenter.createFromOptions(fileset, opts('GPU'))) as never;
-      } catch {
+      if (!this.segVideo) {
+        const opts = (delegate: 'GPU' | 'CPU') => ({
+          baseOptions: { modelAssetPath: '/mediapipe/models/selfie_segmenter.tflite', delegate },
+          runningMode: 'VIDEO' as const,
+          outputCategoryMask: false,
+          outputConfidenceMasks: true,
+        });
         try {
-          this.segVideo = (await vision.ImageSegmenter.createFromOptions(fileset, opts('CPU'))) as never;
+          this.segVideo = (await vision.ImageSegmenter.createFromOptions(fileset, opts('GPU'))) as never;
         } catch {
-          this.segVideo = null;
+          try {
+            this.segVideo = (await vision.ImageSegmenter.createFromOptions(fileset, opts('CPU'))) as never;
+          } catch {
+            this.segVideo = null;
+          }
         }
       }
-    }
 
-    return Boolean(this.poseVideo || this.segVideo);
+      return Boolean(this.poseVideo || this.segVideo);
+    })().catch(() => {
+      this.initPromise = null;
+      return false;
+    });
+
+    return this.initPromise;
   }
 
   isReady(): boolean {
@@ -199,41 +210,53 @@ export class DoomBodyTracker {
     const maskCanvas = this.maskCanvas!;
     const contourCanvas = this.contourCanvas!;
     const small = this.maskSmall!;
-    maskCanvas.width = width;
-    maskCanvas.height = height;
+    const maskW = Math.min(384, width);
+    const maskH = Math.max(1, Math.round((height / Math.max(1, width)) * maskW));
+
+    if (maskCanvas.width !== maskW || maskCanvas.height !== maskH) {
+      maskCanvas.width = maskW;
+      maskCanvas.height = maskH;
+    }
 
     const cw = Math.min(180, width);
     const ch = Math.max(1, Math.round((height / Math.max(1, width)) * cw));
-    contourCanvas.width = cw;
-    contourCanvas.height = ch;
+    if (contourCanvas.width !== cw || contourCanvas.height !== ch) {
+      contourCanvas.width = cw;
+      contourCanvas.height = ch;
+    }
 
     const maskCtx = maskCanvas.getContext('2d')!;
     const contourCtx = contourCanvas.getContext('2d')!;
-    maskCtx.clearRect(0, 0, width, height);
-    contourCtx.clearRect(0, 0, cw, ch);
 
     const safeDefaultBounds = this.lastValidBounds ?? {
-      x: width * 0.14,
+      x: width * 0.22,
       y: height * 0.08,
-      w: width * 0.72,
+      w: width * 0.56,
       h: height * 0.88,
     };
 
     if (!conf || mw <= 0 || mh <= 0) {
-      maskCtx.fillStyle = '#fff';
-      maskCtx.beginPath();
-      maskCtx.ellipse(
-        safeDefaultBounds.x + safeDefaultBounds.w * 0.5,
-        safeDefaultBounds.y + safeDefaultBounds.h * 0.52,
-        safeDefaultBounds.w * 0.48,
-        safeDefaultBounds.h * 0.48,
-        0,
-        0,
-        Math.PI * 2,
-      );
-      maskCtx.fill();
+      // Keep last valid mask cleanly instead of wiping & blinking to a fallback ellipse!
+      if (!this.lastValidBounds) {
+        maskCtx.clearRect(0, 0, maskW, maskH);
+        maskCtx.fillStyle = '#fff';
+        maskCtx.beginPath();
+        maskCtx.ellipse(
+          (safeDefaultBounds.x + safeDefaultBounds.w * 0.5) * (maskW / width),
+          (safeDefaultBounds.y + safeDefaultBounds.h * 0.52) * (maskH / height),
+          safeDefaultBounds.w * 0.48 * (maskW / width),
+          safeDefaultBounds.h * 0.48 * (maskH / height),
+          0,
+          0,
+          Math.PI * 2,
+        );
+        maskCtx.fill();
+      }
       return { bounds: safeDefaultBounds, personCoverage: 0.36 };
     }
+
+    maskCtx.clearRect(0, 0, maskW, maskH);
+    contourCtx.clearRect(0, 0, cw, ch);
 
     small.width = mw;
     small.height = mh;
@@ -302,9 +325,7 @@ export class DoomBodyTracker {
     sCtx.putImageData(imgData, 0, 0);
     maskCtx.imageSmoothingEnabled = true;
     maskCtx.imageSmoothingQuality = 'high';
-    maskCtx.filter = `blur(${Math.max(3, Math.round(width * 0.008))}px)`;
-    maskCtx.drawImage(small, 0, 0, width, height);
-    maskCtx.filter = 'none';
+    maskCtx.drawImage(small, 0, 0, maskW, maskH);
 
     contourCtx.drawImage(small, 0, 0, cw, ch);
     const cData = contourCtx.getImageData(0, 0, cw, ch);
@@ -355,15 +376,14 @@ export class DoomBodyTracker {
         bounds = candidate;
         this.lastValidBounds = candidate;
       } else {
-        // Re-paint clean fallback torso/person mask so doorway doesn't swallow cloth hiding
-        maskCtx.clearRect(0, 0, width, height);
+        maskCtx.clearRect(0, 0, maskW, maskH);
         maskCtx.fillStyle = '#fff';
         maskCtx.beginPath();
         maskCtx.ellipse(
-          safeDefaultBounds.x + safeDefaultBounds.w * 0.5,
-          safeDefaultBounds.y + safeDefaultBounds.h * 0.52,
-          safeDefaultBounds.w * 0.48,
-          safeDefaultBounds.h * 0.48,
+          (safeDefaultBounds.x + safeDefaultBounds.w * 0.5) * (maskW / width),
+          (safeDefaultBounds.y + safeDefaultBounds.h * 0.52) * (maskH / height),
+          safeDefaultBounds.w * 0.48 * (maskW / width),
+          safeDefaultBounds.h * 0.48 * (maskH / height),
           0,
           0,
           Math.PI * 2,
@@ -375,12 +395,14 @@ export class DoomBodyTracker {
     return { bounds, personCoverage: sum / Math.max(1, conf.length) };
   }
 
-  private measureBodyAndCloth(canvas: HTMLCanvasElement, fit: DoomBodyFit): BodyClothMeasurements {
+  private measureBodyAndCloth(canvas: HTMLCanvasElement, fit: DoomBodyFit, outW: number, outH: number): BodyClothMeasurements {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const w = canvas.width;
     const h = canvas.height;
+    const sx = w / Math.max(1, outW);
+    const sy = h / Math.max(1, outH);
     const fallback: BodyClothMeasurements = {
-      heightCoveragePct: Math.round((fit.bounds.h / Math.max(1, h)) * 100),
+      heightCoveragePct: Math.round((fit.bounds.h / Math.max(1, outH)) * 100),
       estimatedHeightCm: 174,
       shoulderSpanPx: Math.round(fit.shoulderWidth),
       faceWidthPx: Math.round(fit.faceW),
@@ -446,39 +468,39 @@ export class DoomBodyTracker {
     };
 
     const leftCheek = samplePatch(
-      fit.eyeMid.x - fit.faceW * 0.24,
-      fit.eyeMid.y + fit.faceH * 0.16,
-      fit.faceW * 0.1,
-      fit.faceH * 0.1,
+      (fit.eyeMid.x - fit.faceW * 0.24) * sx,
+      (fit.eyeMid.y + fit.faceH * 0.16) * sy,
+      fit.faceW * 0.1 * sx,
+      fit.faceH * 0.1 * sy,
     );
     const rightCheek = samplePatch(
-      fit.eyeMid.x + fit.faceW * 0.24,
-      fit.eyeMid.y + fit.faceH * 0.16,
-      fit.faceW * 0.1,
-      fit.faceH * 0.1,
+      (fit.eyeMid.x + fit.faceW * 0.24) * sx,
+      (fit.eyeMid.y + fit.faceH * 0.16) * sy,
+      fit.faceW * 0.1 * sx,
+      fit.faceH * 0.1 * sy,
     );
     const lightBiasX = clamp((rightCheek.luma - leftCheek.luma) * 3.2, -1, 1);
 
-    const upperCenterY = fit.shoulderMid.y + fit.torsoHeight * 0.36;
-    const lowerCenterY = Math.min(h - 14, fit.shoulderMid.y + fit.torsoHeight * 0.92);
+    const upperCenterY = (fit.shoulderMid.y + fit.torsoHeight * 0.36) * sy;
+    const lowerCenterY = Math.min(h - 4, (fit.shoulderMid.y + fit.torsoHeight * 0.92) * sy);
     const upperPatch = samplePatch(
-      fit.shoulderMid.x,
+      fit.shoulderMid.x * sx,
       upperCenterY,
-      fit.shoulderWidth * 0.24,
-      fit.torsoHeight * 0.16,
+      fit.shoulderWidth * 0.24 * sx,
+      fit.torsoHeight * 0.16 * sy,
     );
     const lowerPatch = samplePatch(
-      fit.hipMid.x,
+      fit.hipMid.x * sx,
       lowerCenterY,
-      fit.hipWidth * 0.25,
-      fit.torsoHeight * 0.14,
+      fit.hipWidth * 0.25 * sx,
+      fit.torsoHeight * 0.14 * sy,
     );
 
     const headRatio = fit.faceH / Math.max(20, fit.torsoHeight);
     const estimatedHeightCm = clamp(Math.round(162 + (1 / Math.max(0.28, headRatio)) * 4.8), 156, 194);
 
     return {
-      heightCoveragePct: clamp(Math.round((fit.bounds.h / Math.max(1, h)) * 100), 12, 100),
+      heightCoveragePct: clamp(Math.round((fit.bounds.h / Math.max(1, outH)) * 100), 12, 100),
       estimatedHeightCm,
       shoulderSpanPx: Math.round(fit.shoulderWidth),
       faceWidthPx: Math.round(fit.faceW),
@@ -494,9 +516,9 @@ export class DoomBodyTracker {
     };
   }
 
-  scanFrame(sourceCanvas: HTMLCanvasElement, timestampMs: number): BodyScanFrame {
-    const w = sourceCanvas.width;
-    const h = sourceCanvas.height;
+  scanFrame(sourceCanvas: HTMLCanvasElement, timestampMs: number, targetWidth?: number, targetHeight?: number): BodyScanFrame {
+    const outW = targetWidth ?? sourceCanvas.width;
+    const outH = targetHeight ?? sourceCanvas.height;
     const mlInput = this.prepareMlInput(sourceCanvas);
 
     let rawLandmarks: PoseLandmark[] | null = null;
@@ -512,7 +534,7 @@ export class DoomBodyTracker {
     let conf: Float32Array | null = null;
     let mw = 0;
     let mh = 0;
-    if (timestampMs - this.lastMaskTime >= 24) {
+    if (timestampMs - this.lastMaskTime >= 36) {
       this.lastMaskTime = timestampMs;
       try {
         if (this.segVideo) {
@@ -532,9 +554,9 @@ export class DoomBodyTracker {
     }
 
     const smoothedLandmarks = this.smoothLandmarks(rawLandmarks, timestampMs);
-    const { bounds, personCoverage } = this.updateMasks(conf, mw, mh, w, h, smoothedLandmarks);
-    const fit = extractDoomBodyFit(smoothedLandmarks, w, h, bounds);
-    const measurements = this.measureBodyAndCloth(sourceCanvas, fit);
+    const { bounds, personCoverage } = this.updateMasks(conf, mw, mh, outW, outH, smoothedLandmarks);
+    const fit = extractDoomBodyFit(smoothedLandmarks, outW, outH, bounds);
+    const measurements = this.measureBodyAndCloth(sourceCanvas, fit, outW, outH);
 
     const confidence = smoothedLandmarks
       ? [0, 11, 12].reduce((acc, idx) => acc + (smoothedLandmarks[idx]?.visibility ?? 0.4), 0) / 3

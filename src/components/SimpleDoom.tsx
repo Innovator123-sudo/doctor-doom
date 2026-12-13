@@ -27,6 +27,8 @@ type Stage =
 
 const STAGE_WIDTH = 1280;
 const STAGE_HEIGHT = 720;
+const TRACK_WIDTH = 384;
+const TRACK_HEIGHT = 216;
 
 const DIM_MS = 1650;
 const THUNDER_MS = 2350;
@@ -178,16 +180,30 @@ export function SimpleDoom() {
     if (!snappedRef.current) snappedRef.current = document.createElement('canvas');
     if (!bgRef.current) bgRef.current = document.createElement('canvas');
 
-    [workRef.current, trackRef.current, snappedRef.current].forEach((canvas) => {
+    [workRef.current, snappedRef.current].forEach((canvas) => {
       canvas.width = width;
       canvas.height = height;
     });
+    trackRef.current.width = TRACK_WIDTH;
+    trackRef.current.height = TRACK_HEIGHT;
   }, []);
 
   useEffect(() => {
-    trackerRef.current = new DoomBodyTracker();
+    const tracker = new DoomBodyTracker();
+    trackerRef.current = tracker;
     rendererRef.current = new DoomOverlayRenderer();
     resizeStage(true);
+
+    // Preload MediaPipe models & cosplay assets right on page load so Snap is instant
+    void tracker
+      .init()
+      .then((ready) => {
+        if (ready) {
+          scannerReadyRef.current = true;
+          setScannerReady(true);
+        }
+      })
+      .catch(() => {});
 
     const onResize = () => {
       if (
@@ -258,16 +274,16 @@ export function SimpleDoom() {
               if (tCtx) renderTrackFrame(tCtx, video);
             }
 
-            if (scannerReadyRef.current && now - lastMlAtRef.current >= 30) {
+            if ((scannerReadyRef.current || tracker.isReady()) && now - lastMlAtRef.current >= 22) {
               lastMlAtRef.current = now;
               const monoTs = Math.max(prevTsRef.current + 1, Math.round(now));
               prevTsRef.current = monoTs;
-              scanRef.current = tracker.scanFrame(track, monoTs);
+              scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT);
             }
 
             if (scanRef.current) {
               renderer.drawBodyScanHud(dCtx, scanRef.current, elapsed);
-              const locked = scannerReadyRef.current && scanRef.current.personFound;
+              const locked = scanRef.current.personFound;
               if (locked !== bodyLockedRef.current) {
                 bodyLockedRef.current = locked;
                 setBodyLocked(locked);
@@ -350,11 +366,11 @@ export function SimpleDoom() {
               renderCameraFrame(wCtx, video, bgRef.current ?? document.createElement('canvas'));
               if (tCtx) renderTrackFrame(tCtx, video);
 
-              if (scannerReadyRef.current && now - lastMlAtRef.current >= 22) {
+              if ((scannerReadyRef.current || tracker.isReady()) && now - lastMlAtRef.current >= 22) {
                 lastMlAtRef.current = now;
                 const monoTs = Math.max(prevTsRef.current + 1, Math.round(now));
                 prevTsRef.current = monoTs;
-                scanRef.current = tracker.scanFrame(track, monoTs);
+                scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT);
               }
               if (scanRef.current) {
                 renderer.drawDoomSuitComposite(dCtx, work, scanRef.current, costume, elapsed, realAssets, false);
@@ -381,8 +397,9 @@ export function SimpleDoom() {
     setStormFlash(false);
     setBodyLocked(false);
     bodyLockedRef.current = false;
-    scannerReadyRef.current = false;
-    setScannerReady(false);
+    const alreadyReady = Boolean(trackerRef.current?.isReady());
+    scannerReadyRef.current = alreadyReady;
+    setScannerReady(alreadyReady);
     scanRef.current = null;
     lockedRef.current = false;
     sound.stopAmbient(0.2);
@@ -418,14 +435,13 @@ export function SimpleDoom() {
       }
       trackerRef.current?.resetSmoothing();
       setStageSync('scanning');
-      const ready = await trackerRef.current?.init();
-      scannerReadyRef.current = Boolean(ready);
-      setScannerReady(Boolean(ready));
-      if (!ready) {
-        stopCamera();
-        setErrorMsg('The body scanner could not start. Check your browser and try again.');
-        setStageSync('error');
-      }
+      void trackerRef.current
+        ?.init()
+        .then((ready) => {
+          scannerReadyRef.current = Boolean(ready);
+          setScannerReady(Boolean(ready));
+        })
+        .catch(() => {});
     } catch {
       setErrorMsg('Camera access is needed to scan your body and build the costume.');
       setStageSync('error');
@@ -461,7 +477,7 @@ export function SimpleDoom() {
     // Read body & face measurements from exact snapped moment, while keeping camera running live!
     const monoTs = Math.max(prevTsRef.current + 1, Math.round(performance.now()));
     prevTsRef.current = monoTs;
-    scanRef.current = tracker.scanFrame(track, monoTs);
+    scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT);
     costumeRef.current = forgeDoctorDoomCostume();
     rendererRef.current?.resetClothInertia();
     lockedRef.current = true;
@@ -481,10 +497,11 @@ export function SimpleDoom() {
     setStormFlash(false);
     lockedRef.current = false;
     bodyLockedRef.current = false;
-    scannerReadyRef.current = false;
+    const stillReady = Boolean(trackerRef.current?.isReady());
+    scannerReadyRef.current = stillReady;
     scanRef.current = null;
     setBodyLocked(false);
-    setScannerReady(false);
+    setScannerReady(stillReady);
     setErrorMsg('');
     setStageSync('landing');
   }, [setStageSync, stopCamera]);
@@ -516,10 +533,10 @@ export function SimpleDoom() {
     stage === 'done';
 
   const scanningStatus = !scannerReady
-    ? 'Initializing Latverian Armor Scanner'
+    ? 'Camera live · warming scanner (Snap ready)'
     : bodyLocked
       ? 'Face & body locked · click Snap'
-      : 'Align head & chest in 16:9 frame';
+      : 'Align head & chest · click Snap';
 
   return (
     <main
@@ -574,7 +591,6 @@ export function SimpleDoom() {
                 type="button"
                 className="doom__button doom__button--snap"
                 onClick={handleSnap}
-                disabled={!scannerReady}
               >
                 <span className="doom__button-label">Snap</span>
               </button>

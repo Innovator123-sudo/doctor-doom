@@ -100,36 +100,72 @@ export function extractDoomBodyFit(
   height: number,
   bounds: { x: number; y: number; w: number; h: number },
 ): DoomBodyFit {
-  const hasPose = Boolean(landmarks && isConfident(landmarks[11], 0.2) && isConfident(landmarks[12], 0.2));
+  const hasShoulders = Boolean(
+    landmarks && isConfident(landmarks[11], 0.16) && isConfident(landmarks[12], 0.16),
+  );
+  const hasFaceCore = Boolean(
+    landmarks &&
+      (isConfident(landmarks[0], 0.18) ||
+        (isConfident(landmarks[2], 0.18) && isConfident(landmarks[5], 0.18))),
+  );
+  const hasPose = hasShoulders || hasFaceCore;
+
+  // Estimate head position first so shoulders can anchor cleanly below face even when bottom-clipped in 16:9
+  const hasEyes = Boolean(landmarks && isConfident(landmarks[2], 0.18) && isConfident(landmarks[5], 0.18));
+  const preliminaryFaceCenterX = hasEyes
+    ? ((landmarks![2].x + landmarks![5].x) * 0.5) * width
+    : landmarks && isConfident(landmarks[0], 0.18)
+      ? landmarks[0].x * width
+      : bounds.x + bounds.w * 0.5;
+  const preliminaryFaceCenterY = hasEyes
+    ? ((landmarks![2].y + landmarks![5].y) * 0.5) * height
+    : landmarks && isConfident(landmarks[0], 0.18)
+      ? landmarks[0].y * height
+      : bounds.y + bounds.h * 0.24;
+  const preliminaryEyeDist = hasEyes
+    ? Math.max(
+        width * 0.024,
+        Math.hypot((landmarks![5].x - landmarks![2].x) * width, (landmarks![5].y - landmarks![2].y) * height),
+      )
+    : bounds.w * 0.12;
+  const estShoulderY = Math.min(height * 0.96, preliminaryFaceCenterY + preliminaryEyeDist * 2.85);
+  const estHalfShoulder = clamp(preliminaryEyeDist * 3.25, width * 0.08, width * 0.28);
 
   const rawS11 =
-    landmarks && isConfident(landmarks[11], 0.2)
+    landmarks && isConfident(landmarks[11], 0.16)
       ? toPt(landmarks[11], width, height)
-      : { x: bounds.x + bounds.w * 0.72, y: bounds.y + bounds.h * 0.29, visible: false };
+      : {
+          x: hasFaceCore ? preliminaryFaceCenterX + estHalfShoulder : bounds.x + bounds.w * 0.72,
+          y: hasFaceCore ? estShoulderY : bounds.y + bounds.h * 0.29,
+          visible: false,
+        };
   const rawS12 =
-    landmarks && isConfident(landmarks[12], 0.2)
+    landmarks && isConfident(landmarks[12], 0.16)
       ? toPt(landmarks[12], width, height)
-      : { x: bounds.x + bounds.w * 0.28, y: bounds.y + bounds.h * 0.29, visible: false };
+      : {
+          x: hasFaceCore ? preliminaryFaceCenterX - estHalfShoulder : bounds.x + bounds.w * 0.28,
+          y: hasFaceCore ? estShoulderY : bounds.y + bounds.h * 0.29,
+          visible: false,
+        };
 
   const swapShoulders = rawS11.x > rawS12.x;
   const sL = swapShoulders ? rawS12 : rawS11;
   const sR = swapShoulders ? rawS11 : rawS12;
 
-  const shoulderMid = mid(sL, sR, sL.visible || sR.visible);
+  const shoulderMid = mid(sL, sR, sL.visible || sR.visible || hasFaceCore);
   const rawShoulderSpan = dist(sL, sR);
   const shoulderRoll = clamp(Math.atan2(sR.y - sL.y, sR.x - sL.x), -0.35, 0.35);
 
   // Face points: nose (0), eyes (2, 5), ears (7, 8), mouth corners (9, 10)
   const rawNose =
-    landmarks && isConfident(landmarks[0], 0.22)
+    landmarks && isConfident(landmarks[0], 0.18)
       ? toPt(landmarks[0], width, height)
       : {
           x: shoulderMid.x,
-          y: Math.max(height * 0.1, shoulderMid.y - Math.max(width * 0.16, rawShoulderSpan) * 0.44),
+          y: Math.max(height * 0.1, shoulderMid.y - Math.max(width * 0.14, rawShoulderSpan) * 0.44),
           visible: false,
         };
 
-  const hasEyes = Boolean(landmarks && isConfident(landmarks[2], 0.22) && isConfident(landmarks[5], 0.22));
   const rawEyeA = hasEyes
     ? toPt(landmarks![2], width, height)
     : {
