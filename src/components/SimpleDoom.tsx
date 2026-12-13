@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, RotateCcw, X } from 'lucide-react';
+import { Camera, Download, RotateCcw, X } from 'lucide-react';
 import { DoomParticles } from '@/components/DoomParticles';
 import { DoomBodyTracker, type BodyScanFrame } from '@/lib/doom/bodyTracker';
 import {
@@ -145,6 +145,8 @@ export function SimpleDoom() {
   const [stage, setStage] = useState<Stage>('landing');
   const [bodyLocked, setBodyLocked] = useState(false);
   const [scannerReady, setScannerReady] = useState(false);
+  const [screenDimOpacity, setScreenDimOpacity] = useState(0);
+  const [stormFlash, setStormFlash] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const setStageSync = useCallback((next: Stage) => {
@@ -273,12 +275,17 @@ export function SimpleDoom() {
             }
           } else if (curStage === 'dimming') {
             const p = clamp(elapsed / DIM_MS, 0, 1);
+            // Step-by-step whole-screen darkening curve ("black dim by dim")
+            const stepDim = p < 0.34 ? 0.42 : p < 0.68 ? 0.76 : 0.96;
+            setScreenDimOpacity(stepDim);
+
             dCtx.clearRect(0, 0, display.width, display.height);
             dCtx.drawImage(snapped, 0, 0);
             if (scanRef.current) {
               renderer.drawDramaticStormAndReveal(dCtx, scanRef.current, 'dimming', p);
             }
             if (elapsed >= DIM_MS) {
+              setScreenDimOpacity(0.97);
               sound.thunder(0.95, -0.35, 0.22);
               sound.thunder(1.18, 0.38, 1.12);
               sound.thunder(1.36, 0.0, 1.96);
@@ -289,6 +296,10 @@ export function SimpleDoom() {
             const costume = costumeRef.current ?? forgeDoctorDoomCostume();
             costumeRef.current = costume;
 
+            const isStrike =
+              (p > 0.08 && p < 0.16) || (p > 0.40 && p < 0.48) || (p > 0.70 && p < 0.79);
+            setStormFlash(isStrike);
+
             if (scanRef.current) {
               const realAssets = realAssetsRef.current ?? getLoadedRealCosplayAssets();
               renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets);
@@ -296,6 +307,7 @@ export function SimpleDoom() {
             }
 
             if (elapsed >= THUNDER_MS) {
+              setStormFlash(false);
               sound.emberSparkle();
               setStageSync('revealing');
             }
@@ -303,6 +315,9 @@ export function SimpleDoom() {
             const p = clamp(elapsed / REVEAL_MS, 0, 1);
             const costume = costumeRef.current ?? forgeDoctorDoomCostume();
             costumeRef.current = costume;
+
+            const liftOuter = p > 0.65 ? (p - 0.65) / 0.35 : 0;
+            setScreenDimOpacity(0.96 * (1 - liftOuter));
 
             if (p >= 0.32 && !cueFlagsRef.current.has('upper')) {
               cueFlagsRef.current.add('upper');
@@ -321,6 +336,7 @@ export function SimpleDoom() {
             }
 
             if (elapsed >= REVEAL_MS) {
+              setScreenDimOpacity(0);
               setStageSync('done');
             }
           } else if (curStage === 'done') {
@@ -345,6 +361,8 @@ export function SimpleDoom() {
     sound.ensure();
     sound.pop();
     setErrorMsg('');
+    setScreenDimOpacity(0);
+    setStormFlash(false);
     setBodyLocked(false);
     bodyLockedRef.current = false;
     scannerReadyRef.current = false;
@@ -404,12 +422,18 @@ export function SimpleDoom() {
     const snapped = snappedRef.current;
     const track = trackRef.current;
     const tracker = trackerRef.current;
-    if (!display || !work || !snapped || !track || !tracker || !scanRef.current) return;
+    if (!display || !work || !snapped || !track || !tracker) return;
 
     const wCtx = work.getContext('2d');
+    const tCtx = track.getContext('2d');
     const video = videoRef.current;
-    if (wCtx && video && video.readyState >= 2 && video.videoWidth > 0) {
-      renderCameraFrame(wCtx, video, bgRef.current ?? document.createElement('canvas'));
+    if (video && video.readyState >= 2 && video.videoWidth > 0) {
+      if (wCtx) {
+        renderCameraFrame(wCtx, video, bgRef.current ?? document.createElement('canvas'));
+      }
+      if (tCtx) {
+        renderTrackFrame(tCtx, video);
+      }
     }
 
     const sCtx = snapped.getContext('2d');
@@ -418,7 +442,7 @@ export function SimpleDoom() {
       sCtx.drawImage(work, 0, 0);
     }
 
-    // Re-read the locked body at the exact instant of the snap, then freeze the stage.
+    // Read body & face measurements from exact snapped moment cleanly
     const monoTs = Math.max(prevTsRef.current + 1, Math.round(performance.now()));
     prevTsRef.current = monoTs;
     scanRef.current = tracker.scanFrame(track, monoTs);
@@ -436,6 +460,8 @@ export function SimpleDoom() {
     sound.stopAmbient(0.25);
     sound.click();
     stopCamera();
+    setScreenDimOpacity(0);
+    setStormFlash(false);
     lockedRef.current = false;
     bodyLockedRef.current = false;
     scannerReadyRef.current = false;
@@ -473,10 +499,10 @@ export function SimpleDoom() {
     stage === 'done';
 
   const scanningStatus = !scannerReady
-    ? 'Calibrating scanner'
+    ? 'Initializing Latverian Armor Scanner'
     : bodyLocked
-      ? 'Body locked · hold still'
-      : 'Step into frame';
+      ? 'Face & body locked · click Snap'
+      : 'Align head & chest in 16:9 frame';
 
   return (
     <main
@@ -487,6 +513,11 @@ export function SimpleDoom() {
       <div className="doom__aura" aria-hidden="true" />
       <DoomParticles mode={particleMode} />
       <div className="doom__grain" aria-hidden="true" />
+      <div
+        className={`doom__blackout${stormFlash ? ' is-flash' : ''}`}
+        style={{ opacity: screenDimOpacity }}
+        aria-hidden="true"
+      />
 
       <video ref={videoRef} className="doom__video" playsInline muted autoPlay aria-hidden="true" />
 
@@ -505,7 +536,7 @@ export function SimpleDoom() {
             <div className="doom__scan-head">
               <span className="doom__scan-brand">
                 <span className={`doom__dot${bodyLocked ? ' is-locked' : ''}`} aria-hidden="true" />
-                Body scan
+                Doom Armor Scan · 16:9
               </span>
               <button
                 type="button"
@@ -526,11 +557,10 @@ export function SimpleDoom() {
                 type="button"
                 className="doom__button doom__button--snap"
                 onClick={handleSnap}
-                disabled={!bodyLocked}
+                disabled={!scannerReady}
               >
                 <span className="doom__button-label">Snap</span>
               </button>
-              <p className="doom__scan-caption">Head and torso in frame</p>
             </div>
           </div>
         ) : null}
@@ -552,7 +582,7 @@ export function SimpleDoom() {
                 className="doom__icon-btn"
                 onClick={handleSave}
                 aria-label="Download your Doctor Doom portrait"
-                title="Download portrait"
+                title="Download 16:9 portrait"
               >
                 <Download size={16} strokeWidth={1.8} />
               </button>
@@ -563,7 +593,7 @@ export function SimpleDoom() {
                 className="doom__button doom__button--retake"
                 onClick={() => void handleConvertToDoom()}
               >
-                <span className="doom__button-label">Turn into Doctor Doom</span>
+                <span className="doom__button-label">Scan Again</span>
               </button>
             </div>
           </>
@@ -571,28 +601,27 @@ export function SimpleDoom() {
       </div>
 
       {stage === 'landing' || stage === 'requesting' || stage === 'error' ? (
-        <section className="doom__hero" aria-label="Turn into Doctor Doom">
+        <section className="doom__hero" aria-label="Convert to Doom">
+          <div className="doom__cape-bg" aria-hidden="true" />
           <div className="doom__sigil" aria-hidden="true" />
           {stage === 'landing' ? (
-            <>
-              <p className="doom__kicker">SNAPSTYLE · LATVERIA</p>
-              <h1 className="doom__title">
-                Doctor <em>Doom</em>
-              </h1>
-              <button
-                type="button"
-                className="doom__button doom__button--hero"
-                onClick={() => void handleConvertToDoom()}
-              >
-                <span className="doom__button-label">Turn into Doctor Doom</span>
-              </button>
-            </>
+            <button
+              type="button"
+              className="doom__button doom__button--cam"
+              onClick={() => void handleConvertToDoom()}
+              aria-label="Open camera and convert to Doctor Doom"
+            >
+              <span className="doom__cam-icon" aria-hidden="true">
+                <Camera size={22} strokeWidth={1.9} />
+              </span>
+              <span className="doom__button-label">Convert to Doom</span>
+            </button>
           ) : null}
 
           {stage === 'requesting' ? (
             <div className="doom__wait" role="status" aria-live="polite">
               <span className="doom__spinner" aria-hidden="true" />
-              <span>Allow camera access to begin the body scan…</span>
+              <span>Allow camera access to scan your face and body…</span>
             </div>
           ) : null}
 
@@ -606,7 +635,7 @@ export function SimpleDoom() {
                 className="doom__button doom__button--hero"
                 onClick={() => void handleConvertToDoom()}
               >
-                <span className="doom__button-label">Turn into Doctor Doom</span>
+                <span className="doom__button-label">Convert to Doom</span>
               </button>
             </>
           ) : null}

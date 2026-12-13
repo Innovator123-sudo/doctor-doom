@@ -259,6 +259,40 @@ export class DoomOverlayRenderer {
         ctx.stroke();
       },
     );
+
+    // Latverian visor telemetry readout (bottom-left of 16:9 frame, clear of top & center HUD buttons)
+    const panelX = 20;
+    const panelY = Math.max(82, h - 116);
+    ctx.fillStyle = 'rgba(2, 16, 9, 0.80)';
+    ctx.beginPath();
+    ctx.roundRect(panelX, panelY, 248, 94, 8);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(101, 255, 168, 0.44)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = scan.personFound ? '#6dffae' : '#e8c77b';
+    ctx.fillText(
+      `DOOM VISOR · ${scan.personFound ? 'BODY & FACE LOCKED' : 'CALIBRATING SUBJECT'}`,
+      panelX + 12,
+      panelY + 21,
+    );
+    ctx.fillStyle = '#e6fff0';
+    ctx.fillText(`HEIGHT EST: ~${measurements.estimatedHeightCm} cm (${measurements.heightCoveragePct}%)`, panelX + 12, panelY + 40);
+    ctx.fillText(
+      `FACE / SHD: ${measurements.faceWidthPx}×${measurements.faceHeightPx} · ${measurements.shoulderSpanPx}px`,
+      panelX + 12,
+      panelY + 58,
+    );
+    ctx.fillText('CLOTH SCAN:', panelX + 12, panelY + 77);
+    ctx.fillStyle = measurements.upperClothHex;
+    ctx.fillRect(panelX + 104, panelY + 67, 16, 13);
+    ctx.fillStyle = measurements.lowerClothHex;
+    ctx.fillRect(panelX + 126, panelY + 67, 16, 13);
+    ctx.strokeStyle = 'rgba(232, 199, 123, 0.78)';
+    ctx.strokeRect(panelX + 104, panelY + 67, 16, 13);
+    ctx.strokeRect(panelX + 126, panelY + 67, 16, 13);
     ctx.restore();
   }
 
