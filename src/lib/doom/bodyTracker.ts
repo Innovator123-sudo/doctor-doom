@@ -346,9 +346,9 @@ export class DoomBodyTracker {
       };
       const centerXFrac = (candidate.x + candidate.w * 0.5) / width;
       const widthFrac = candidate.w / width;
-      // Reject narrow bright doorway/edge strips when pose is missing
+      // Reject narrow bright doorway/edge strips when pose is missing (tuned for both 16:9 widescreen & portrait)
       const looksLikeSideDoorway =
-        !poseLandmarks && (widthFrac < 0.34 || centerXFrac > 0.78 || centerXFrac < 0.22);
+        !poseLandmarks && (widthFrac < 0.16 || centerXFrac > 0.82 || centerXFrac < 0.18);
 
       if (!looksLikeSideDoorway) {
         bounds = candidate;

@@ -141,29 +141,46 @@ button:disabled {
   pointer-events: none;
 }
 
-/* ── Full-screen live stage ───────────────────────────────── */
+/* ── 16:9 cinema live stage ───────────────────────────────── */
 
-.doom__stage {
+.doom__frame {
   position: fixed;
-  inset: 0;
+  top: 50%;
+  left: 50%;
   z-index: 3;
+  width: min(100vw, calc(100svh * 16 / 9));
+  aspect-ratio: 16 / 9;
+  transform: translate(-50%, -50%);
   overflow: hidden;
-  background: #020604;
+  border-radius: clamp(0px, 1.2vw, 14px);
+  box-shadow:
+    0 30px 90px rgba(0, 0, 0, 0.92),
+    0 0 0 1px rgba(232, 199, 123, 0.16);
   opacity: 0;
   visibility: hidden;
+  pointer-events: none;
   transition: opacity 0.55s ease, visibility 0.55s;
 }
 
-.doom__stage.is-visible {
+.doom__frame.is-visible {
   opacity: 1;
   visibility: visible;
+  pointer-events: auto;
+}
+
+.doom__stage {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  background: #020604;
 }
 
 .doom__canvas {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 .doom__stage-vignette {
@@ -195,7 +212,7 @@ button:disabled {
   left: 50%;
   width: min(82vw, 620px);
   aspect-ratio: 460 / 560;
-  background: url('/doom/hood-mask-steel.png') center / contain no-repeat;
+  background: url('/doom/hood-mask.png') center / contain no-repeat;
   filter: grayscale(1) brightness(1.35) contrast(1.05);
   opacity: 0.13;
   pointer-events: none;
@@ -387,25 +404,25 @@ button:disabled {
 /* ── Live scan HUD ────────────────────────────────────────── */
 
 .doom__hud {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 6;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   padding:
-    calc(16px + env(safe-area-inset-top))
-    clamp(16px, 3.6vw, 40px)
-    calc(22px + env(safe-area-inset-bottom));
+    clamp(10px, 2.2vw, 22px)
+    clamp(12px, 2.6vw, 28px)
+    clamp(12px, 2.4vw, 24px);
   pointer-events: none;
 }
 
 .doom__hud::before,
 .doom__hud::after {
-  position: fixed;
+  position: absolute;
   right: 0;
   left: 0;
-  height: 170px;
+  height: 36%;
   content: '';
   pointer-events: none;
   z-index: -1;
@@ -533,18 +550,18 @@ button:disabled {
 /* ── Finished portrait ────────────────────────────────────── */
 
 .doom__finish-actions {
-  position: fixed;
-  top: calc(16px + env(safe-area-inset-top));
-  right: clamp(16px, 3.6vw, 40px);
+  position: absolute;
+  top: clamp(10px, 2.2vw, 22px);
+  right: clamp(12px, 2.6vw, 28px);
   z-index: 7;
   display: flex;
   gap: 10px;
 }
 
 .doom__finish-foot {
-  position: fixed;
+  position: absolute;
   right: 0;
-  bottom: calc(24px + env(safe-area-inset-bottom));
+  bottom: clamp(12px, 2.4vw, 24px);
   left: 0;
   z-index: 7;
   display: flex;

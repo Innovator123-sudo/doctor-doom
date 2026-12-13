@@ -25,21 +25,15 @@ type Stage =
   | 'done'
   | 'error';
 
+const STAGE_WIDTH = 1280;
+const STAGE_HEIGHT = 720;
+
 const DIM_MS = 1650;
 const THUNDER_MS = 2350;
 const REVEAL_MS = 3900;
 
 function getStageDimensions() {
-  const dpr = Math.min(typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1, 1.5);
-  const maxPixels = 1_350_000;
-  const vw = Math.max(320, typeof window === 'undefined' ? 720 : window.innerWidth);
-  const vh = Math.max(480, typeof window === 'undefined' ? 960 : window.innerHeight);
-  let width = vw * dpr;
-  let height = vh * dpr;
-  const scale = Math.min(1, Math.sqrt(maxPixels / Math.max(1, width * height)));
-  width = Math.max(320, Math.round(width * scale));
-  height = Math.max(480, Math.round(height * scale));
-  return { width, height };
+  return { width: STAGE_WIDTH, height: STAGE_HEIGHT };
 }
 
 function drawVideo(
@@ -89,51 +83,27 @@ function drawVideo(
 function renderCameraFrame(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
-  background: HTMLCanvasElement,
+  _background: HTMLCanvasElement,
 ) {
   const w = ctx.canvas.width;
   const h = ctx.canvas.height;
   if (!video.videoWidth || !video.videoHeight) return;
 
-  const bgW = Math.max(48, Math.round(w * 0.12));
-  const bgH = Math.max(48, Math.round(h * 0.12));
-  if (background.width !== bgW || background.height !== bgH) {
-    background.width = bgW;
-    background.height = bgH;
-  }
-  const bgCtx = background.getContext('2d');
-  if (bgCtx) {
-    bgCtx.clearRect(0, 0, bgW, bgH);
-    bgCtx.filter = 'blur(3px) brightness(0.45) saturate(0.72)';
-    drawVideo(bgCtx, video, bgW, bgH, 'cover');
-    bgCtx.filter = 'none';
-    ctx.drawImage(background, 0, 0, w, h);
-  }
+  ctx.clearRect(0, 0, w, h);
+  drawVideo(ctx, video, w, h, 'cover');
 
-  ctx.fillStyle = 'rgba(2, 11, 6, 0.26)';
-  ctx.fillRect(0, 0, w, h);
-  drawVideo(ctx, video, w, h, 'contain');
-
-  // Cinematic grade: cool edges, warm skin, and a soft floor shadow.
-  const sideShade = ctx.createLinearGradient(0, 0, w, 0);
-  sideShade.addColorStop(0, 'rgba(1, 8, 4, 0.42)');
-  sideShade.addColorStop(0.16, 'rgba(1, 8, 4, 0)');
-  sideShade.addColorStop(0.84, 'rgba(1, 8, 4, 0)');
-  sideShade.addColorStop(1, 'rgba(1, 8, 4, 0.42)');
-  ctx.fillStyle = sideShade;
-  ctx.fillRect(0, 0, w, h);
-
+  // Subtle 16:9 cinema vignette around edges
   const vignette = ctx.createRadialGradient(
     w * 0.5,
     h * 0.46,
-    Math.min(w, h) * 0.28,
+    Math.min(w, h) * 0.34,
     w * 0.5,
     h * 0.46,
     Math.max(w, h) * 0.72,
   );
   vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vignette.addColorStop(0.72, 'rgba(0, 5, 2, 0.16)');
-  vignette.addColorStop(1, 'rgba(0, 4, 2, 0.52)');
+  vignette.addColorStop(0.75, 'rgba(0, 5, 2, 0.14)');
+  vignette.addColorStop(1, 'rgba(0, 4, 2, 0.46)');
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, w, h);
 }
@@ -143,7 +113,7 @@ function renderTrackFrame(ctx: CanvasRenderingContext2D, video: HTMLVideoElement
   const h = ctx.canvas.height;
   ctx.fillStyle = '#04100a';
   ctx.fillRect(0, 0, w, h);
-  drawVideo(ctx, video, w, h, 'contain');
+  drawVideo(ctx, video, w, h, 'cover');
 }
 
 export function SimpleDoom() {
@@ -161,7 +131,7 @@ export function SimpleDoom() {
   const costumeRef = useRef<ForgedDoomCostume | null>(null);
   const realAssetsRef = useRef<RealCosplayAssets | null>(null);
   const scanRef = useRef<BodyScanFrame | null>(null);
-  const stageSizeRef = useRef({ width: 720, height: 960 });
+  const stageSizeRef = useRef({ width: STAGE_WIDTH, height: STAGE_HEIGHT });
   const lockedRef = useRef(false);
   const bodyLockedRef = useRef(false);
   const scannerReadyRef = useRef(false);
@@ -401,8 +371,9 @@ export function SimpleDoom() {
         audio: false,
         video: {
           facingMode: 'user',
-          width: { ideal: 1080 },
-          height: { ideal: 1440 },
+          aspectRatio: { ideal: 16 / 9 },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
         },
       });
       streamRef.current = stream;
@@ -519,13 +490,84 @@ export function SimpleDoom() {
 
       <video ref={videoRef} className="doom__video" playsInline muted autoPlay aria-hidden="true" />
 
-      <div className={`doom__stage${showCanvas ? ' is-visible' : ''}`}>
-        <canvas
-          ref={displayRef}
-          className="doom__canvas"
-          aria-label="Live body scan and Doctor Doom costume overlay"
-        />
-        <div className="doom__stage-vignette" aria-hidden="true" />
+      <div className={`doom__frame${showCanvas ? ' is-visible' : ''}`}>
+        <div className={`doom__stage${showCanvas ? ' is-visible' : ''}`}>
+          <canvas
+            ref={displayRef}
+            className="doom__canvas"
+            aria-label="Live body scan and Doctor Doom costume overlay"
+          />
+          <div className="doom__stage-vignette" aria-hidden="true" />
+        </div>
+
+        {stage === 'scanning' ? (
+          <div className="doom__hud">
+            <div className="doom__scan-head">
+              <span className="doom__scan-brand">
+                <span className={`doom__dot${bodyLocked ? ' is-locked' : ''}`} aria-hidden="true" />
+                Body scan
+              </span>
+              <button
+                type="button"
+                className="doom__close"
+                onClick={handleReset}
+                aria-label="Cancel body scan"
+                title="Cancel"
+              >
+                <X size={17} strokeWidth={1.8} />
+              </button>
+            </div>
+
+            <div className="doom__scan-foot">
+              <p className={`doom__scan-state${bodyLocked ? ' is-locked' : ''}`} aria-live="polite">
+                {scanningStatus}
+              </p>
+              <button
+                type="button"
+                className="doom__button doom__button--snap"
+                onClick={handleSnap}
+                disabled={!bodyLocked}
+              >
+                <span className="doom__button-label">Snap</span>
+              </button>
+              <p className="doom__scan-caption">Head and torso in frame</p>
+            </div>
+          </div>
+        ) : null}
+
+        {stage === 'done' ? (
+          <>
+            <div className="doom__finish-actions">
+              <button
+                type="button"
+                className="doom__icon-btn"
+                onClick={handleReset}
+                aria-label="Return to start"
+                title="Return to start"
+              >
+                <RotateCcw size={16} strokeWidth={1.8} />
+              </button>
+              <button
+                type="button"
+                className="doom__icon-btn"
+                onClick={handleSave}
+                aria-label="Download your Doctor Doom portrait"
+                title="Download portrait"
+              >
+                <Download size={16} strokeWidth={1.8} />
+              </button>
+            </div>
+            <div className="doom__finish-foot">
+              <button
+                type="button"
+                className="doom__button doom__button--retake"
+                onClick={() => void handleConvertToDoom()}
+              >
+                <span className="doom__button-label">Turn into Doctor Doom</span>
+              </button>
+            </div>
+          </>
+        ) : null}
       </div>
 
       {stage === 'landing' || stage === 'requesting' || stage === 'error' ? (
@@ -569,75 +611,6 @@ export function SimpleDoom() {
             </>
           ) : null}
         </section>
-      ) : null}
-
-      {stage === 'scanning' ? (
-        <div className="doom__hud">
-          <div className="doom__scan-head">
-            <span className="doom__scan-brand">
-              <span className={`doom__dot${bodyLocked ? ' is-locked' : ''}`} aria-hidden="true" />
-              Body scan
-            </span>
-            <button
-              type="button"
-              className="doom__close"
-              onClick={handleReset}
-              aria-label="Cancel body scan"
-              title="Cancel"
-            >
-              <X size={17} strokeWidth={1.8} />
-            </button>
-          </div>
-
-          <div className="doom__scan-foot">
-            <p className={`doom__scan-state${bodyLocked ? ' is-locked' : ''}`} aria-live="polite">
-              {scanningStatus}
-            </p>
-            <button
-              type="button"
-              className="doom__button doom__button--snap"
-              onClick={handleSnap}
-              disabled={!bodyLocked}
-            >
-              <span className="doom__button-label">Snap</span>
-            </button>
-            <p className="doom__scan-caption">Head and torso in frame</p>
-          </div>
-        </div>
-      ) : null}
-
-      {stage === 'done' ? (
-        <>
-          <div className="doom__finish-actions">
-            <button
-              type="button"
-              className="doom__icon-btn"
-              onClick={handleReset}
-              aria-label="Return to start"
-              title="Return to start"
-            >
-              <RotateCcw size={16} strokeWidth={1.8} />
-            </button>
-            <button
-              type="button"
-              className="doom__icon-btn"
-              onClick={handleSave}
-              aria-label="Download your Doctor Doom portrait"
-              title="Download portrait"
-            >
-              <Download size={16} strokeWidth={1.8} />
-            </button>
-          </div>
-          <div className="doom__finish-foot">
-            <button
-              type="button"
-              className="doom__button doom__button--retake"
-              onClick={() => void handleConvertToDoom()}
-            >
-              <span className="doom__button-label">Turn into Doctor Doom</span>
-            </button>
-          </div>
-        </>
       ) : null}
     </main>
   );

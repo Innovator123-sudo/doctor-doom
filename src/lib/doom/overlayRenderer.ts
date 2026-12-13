@@ -16,32 +16,9 @@ function smoother(t: number) {
   return c * c * (3 - 2 * c);
 }
 
-// Normalised eye-hole centres inside the 460 × 560 hood/mask plate.
-const MASK_EYE_X = 228 / 460;
-const MASK_EYE_Y = 260 / 560;
-
-function drawEmissiveEye(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  rx: number,
-  ry: number,
-  intensity: number,
-) {
-  if (intensity <= 0.01) return;
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  const glow = ctx.createRadialGradient(x, y, 0, x, y, Math.max(rx, 1));
-  glow.addColorStop(0, `rgba(210, 255, 228, ${0.86 * intensity})`);
-  glow.addColorStop(0.24, `rgba(96, 255, 165, ${0.62 * intensity})`);
-  glow.addColorStop(0.62, `rgba(30, 224, 118, ${0.3 * intensity})`);
-  glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
+// Normalised eye-hole line & horizontal centre inside the 460 × 560 hood/mask plate.
+const MASK_EYE_X = 0.5;
+const MASK_EYE_Y = 0.48;
 
 function drawLimbSprite(
   ctx: CanvasRenderingContext2D,
@@ -288,10 +265,10 @@ export class DoomOverlayRenderer {
   private drawEyeSocketShadows(ctx: CanvasRenderingContext2D, fit: DoomBodyFit) {
     [fit.eyeL, fit.eyeR].forEach((eyePt) => {
       ctx.save();
-      const er = Math.max(fit.faceW * 0.22, fit.eyeDist * 0.44);
-      const eyeShadow = ctx.createRadialGradient(eyePt.x, eyePt.y, er * 0.08, eyePt.x, eyePt.y, er);
-      eyeShadow.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
-      eyeShadow.addColorStop(0.62, 'rgba(0, 0, 0, 0.26)');
+      const er = Math.max(fit.faceW * 0.24, fit.eyeDist * 0.48);
+      const eyeShadow = ctx.createRadialGradient(eyePt.x, eyePt.y, er * 0.10, eyePt.x, eyePt.y, er);
+      eyeShadow.addColorStop(0, 'rgba(0, 0, 0, 0.58)');
+      eyeShadow.addColorStop(0.62, 'rgba(0, 0, 0, 0.34)');
       eyeShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = eyeShadow;
       ctx.beginPath();
@@ -395,11 +372,18 @@ export class DoomOverlayRenderer {
     sCtx.filter = `brightness(${brightness.toFixed(2)}) contrast(1.04) blur(0.35px)`;
 
     if (realAssets) {
-      // 1. Full Articulated Leg Greaves & Armored Sabatons tucked under tunic skirt (full-body scans)
+      // 1. Studio-Photographed Articulated Titanium Thighs, Knees, Shins & Sabaton Boots
       if (fit.hasLegs || fit.hasHips) {
-        const gLeg = clamp(sw * 0.33, 32, 152);
-        drawLimbSprite(sCtx, realAssets.shinBoot, fit.legLeft.knee, fit.legLeft.ankle, gLeg, 1.18, true);
-        drawLimbSprite(sCtx, realAssets.shinBoot, fit.legRight.knee, fit.legRight.ankle, gLeg, 1.18, false);
+        const gLegUpper = clamp(sw * 0.36, 36, 160);
+        const gLegLower = clamp(sw * 0.34, 34, 150);
+        const legsConfig = [
+          { leg: fit.legLeft, flipX: false },
+          { leg: fit.legRight, flipX: true },
+        ];
+        legsConfig.forEach(({ leg, flipX }) => {
+          drawArmPhotoPiece(sCtx, realAssets.legUpper, leg.hip, leg.knee, gLegUpper, 0.14, 0.24, flipX);
+          drawArmPhotoPiece(sCtx, realAssets.legLower, leg.knee, leg.ankle, gLegLower, 0.20, 0.30, flipX);
+        });
       }
 
       // 2. Studio-Photographed Green Wool Cloak, Tunic, Twin Brass Clasps, Chains & Stitched Leather Belt
@@ -408,11 +392,11 @@ export class DoomOverlayRenderer {
       const torsoDrawH = clamp(th * 2.52, torsoDrawW * 1.24, torsoDrawW * 1.54);
       const torsoOffsetY = -torsoDrawH * 0.16;
 
-      const hoodScale = clamp(
-        Math.max(fit.eyeDist / (0.21465 * 460), ((fit.faceW * 1.12) / (0.4982 * 460)) * 0.96),
-        0.24,
-        2.5,
+      const hoodScaleRaw = Math.max(
+        fit.eyeDist / (0.21465 * 460),
+        ((fit.faceW * 0.84) / (0.4982 * 460)) * 0.95,
       );
+      const hoodScale = clamp(Math.min(hoodScaleRaw, (sw * 1.14) / 460), 0.20, 2.3);
       const hoodBotYEst = fit.eyeMid.y + 0.34 * 560 * hoodScale;
       const collarOpeningY = shoulderMid.y - torsoDrawH * 0.04;
 
@@ -435,7 +419,17 @@ export class DoomOverlayRenderer {
           dirGrad.addColorStop(0, 'rgba(255, 250, 236, 0.10)');
           dirGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0)');
           dirGrad.addColorStop(1, 'rgba(2, 10, 5, 0.24)');
-        } else {
+          // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
+      if (Math.abs(measurements.ambientWarmth) > 0.06) {
+        sCtx.fillStyle =
+          measurements.ambientWarmth > 0
+            ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
+            : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
+        sCtx.globalCompositeOperation = 'source-atop';
+        sCtx.fillRect(0, 0, w, h);
+        sCtx.globalCompositeOperation = 'source-over';
+      }
+    } else {
           dirGrad.addColorStop(0, 'rgba(2, 10, 5, 0.24)');
           dirGrad.addColorStop(0.45, 'rgba(0, 0, 0, 0)');
           dirGrad.addColorStop(1, 'rgba(255, 250, 236, 0.10)');
@@ -445,7 +439,17 @@ export class DoomOverlayRenderer {
         lCtx.fillRect(-torsoDrawW * 0.5, torsoOffsetY, torsoDrawW, torsoDrawH);
         lCtx.restore();
         sCtx.drawImage(this.layerCanvas, 0, 0);
-      } else {
+        // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
+      if (Math.abs(measurements.ambientWarmth) > 0.06) {
+        sCtx.fillStyle =
+          measurements.ambientWarmth > 0
+            ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
+            : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
+        sCtx.globalCompositeOperation = 'source-atop';
+        sCtx.fillRect(0, 0, w, h);
+        sCtx.globalCompositeOperation = 'source-over';
+      }
+    } else {
         sCtx.save();
         sCtx.translate(shoulderMid.x, shoulderMid.y);
         sCtx.rotate(shoulderRoll);
@@ -499,29 +503,33 @@ export class DoomOverlayRenderer {
       const yawShrink = 1 - Math.abs(fit.faceYaw) * 0.14;
       const hoodDrawW = 460 * hoodScale * yawShrink;
       const hoodDrawH = 560 * hoodScale;
-      const eyePulse = 0.2 + 0.045 * Math.sin(elapsedMs * 0.0048);
       const maskOffsetX = -MASK_EYE_X * hoodDrawW;
       const maskOffsetY = -MASK_EYE_Y * hoodDrawH;
-      const holeLX = (177 / 460 - MASK_EYE_X) * hoodDrawW;
-      const holeRX = (278 / 460 - MASK_EYE_X) * hoodDrawW;
 
       if (lCtxCover) {
         lCtxCover.clearRect(0, 0, w, h);
         lCtxCover.save();
         lCtxCover.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y);
         lCtxCover.rotate(fit.headRoll);
-        // Green lenses sit behind the opened sockets, so the wearer's real eyes still read inside them.
-        drawEmissiveEye(lCtxCover, holeLX, 0, hoodDrawW * 0.13, hoodDrawH * 0.082, eyePulse);
-        drawEmissiveEye(lCtxCover, holeRX, 0, hoodDrawW * 0.13, hoodDrawH * 0.082, eyePulse);
         lCtxCover.drawImage(realAssets.hoodMask, maskOffsetX, maskOffsetY, hoodDrawW, hoodDrawH);
 
-        // Room directional key light balance across hood & titanium mask
+        // Room directional key light + subtle ambient warmth balance across hood & titanium mask
         const mGrad = lCtxCover.createLinearGradient(-hoodDrawW * 0.4, 0, hoodDrawW * 0.4, 0);
         if (measurements.lightBiasX < 0) {
           mGrad.addColorStop(0, 'rgba(255, 248, 236, 0.12)');
           mGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
           mGrad.addColorStop(1, 'rgba(4, 12, 8, 0.22)');
-        } else {
+          // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
+      if (Math.abs(measurements.ambientWarmth) > 0.06) {
+        sCtx.fillStyle =
+          measurements.ambientWarmth > 0
+            ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
+            : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
+        sCtx.globalCompositeOperation = 'source-atop';
+        sCtx.fillRect(0, 0, w, h);
+        sCtx.globalCompositeOperation = 'source-over';
+      }
+    } else {
           mGrad.addColorStop(0, 'rgba(4, 12, 8, 0.22)');
           mGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
           mGrad.addColorStop(1, 'rgba(255, 248, 236, 0.12)');
@@ -537,23 +545,33 @@ export class DoomOverlayRenderer {
         sCtx.shadowOffsetY = 6;
         sCtx.drawImage(this.layerCanvas, 0, 0);
         sCtx.restore();
-      } else {
+        // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
+      if (Math.abs(measurements.ambientWarmth) > 0.06) {
+        sCtx.fillStyle =
+          measurements.ambientWarmth > 0
+            ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
+            : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
+        sCtx.globalCompositeOperation = 'source-atop';
+        sCtx.fillRect(0, 0, w, h);
+        sCtx.globalCompositeOperation = 'source-over';
+      }
+    } else {
         sCtx.save();
         sCtx.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y);
         sCtx.rotate(fit.headRoll);
-        drawEmissiveEye(sCtx, holeLX, 0, hoodDrawW * 0.13, hoodDrawH * 0.082, eyePulse);
-        drawEmissiveEye(sCtx, holeRX, 0, hoodDrawW * 0.13, hoodDrawH * 0.082, eyePulse);
         sCtx.drawImage(realAssets.hoodMask, maskOffsetX, maskOffsetY, hoodDrawW, hoodDrawH);
         sCtx.restore();
       }
-
-      // Faint lens bloom spilling over the bevel so the sockets read as real light-up cosplay lenses.
-      sCtx.save();
-      sCtx.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y);
-      sCtx.rotate(fit.headRoll);
-      drawEmissiveEye(sCtx, holeLX, 0, hoodDrawW * 0.04, hoodDrawH * 0.026, eyePulse * 0.08);
-      drawEmissiveEye(sCtx, holeRX, 0, hoodDrawW * 0.04, hoodDrawH * 0.026, eyePulse * 0.08);
-      sCtx.restore();
+      // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
+      if (Math.abs(measurements.ambientWarmth) > 0.06) {
+        sCtx.fillStyle =
+          measurements.ambientWarmth > 0
+            ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
+            : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
+        sCtx.globalCompositeOperation = 'source-atop';
+        sCtx.fillRect(0, 0, w, h);
+        sCtx.globalCompositeOperation = 'source-over';
+      }
     } else {
       // Fallback procedural layer when PNG assets are still preloading
       sCtx.save();

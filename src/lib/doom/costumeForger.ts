@@ -828,6 +828,8 @@ export interface RealCosplayAssets {
   armForearm: HTMLImageElement;
   hoodMask: HTMLImageElement;
   shinBoot: HTMLImageElement;
+  legUpper: HTMLImageElement;
+  legLower: HTMLImageElement;
   neckCowl: HTMLImageElement;
 }
 
@@ -854,12 +856,14 @@ export function loadRealCosplayAssets(): Promise<RealCosplayAssets> {
     loadImageElement('/doom/torso-cape.png'),
     loadImageElement('/doom/arm-upper.png'),
     loadImageElement('/doom/arm-forearm.png'),
-    loadImageElement('/doom/hood-mask-steel.png'),
+    loadImageElement('/doom/hood-mask.png'),
     loadImageElement('/doom/shin-boot.png'),
+    loadImageElement('/doom/leg-upper.png'),
+    loadImageElement('/doom/leg-lower.png'),
     loadImageElement('/doom/neck-cowl.png'),
   ])
-    .then(([torsoCape, armUpper, armForearm, hoodMask, shinBoot, neckCowl]) => {
-      cachedRealAssets = { torsoCape, armUpper, armForearm, hoodMask, shinBoot, neckCowl };
+    .then(([torsoCape, armUpper, armForearm, hoodMask, shinBoot, legUpper, legLower, neckCowl]) => {
+      cachedRealAssets = { torsoCape, armUpper, armForearm, hoodMask, shinBoot, legUpper, legLower, neckCowl };
       return cachedRealAssets;
     })
     .catch((err) => {
