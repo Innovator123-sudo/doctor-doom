@@ -302,7 +302,7 @@ export function SimpleDoom() {
 
             if (scanRef.current) {
               const realAssets = realAssetsRef.current ?? getLoadedRealCosplayAssets();
-              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets);
+              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets, true);
               renderer.drawDramaticStormAndReveal(dCtx, scanRef.current, 'thunder', p);
             }
 
@@ -331,7 +331,7 @@ export function SimpleDoom() {
 
             if (scanRef.current) {
               const realAssets = realAssetsRef.current ?? getLoadedRealCosplayAssets();
-              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets);
+              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets, true);
               renderer.drawDramaticStormAndReveal(dCtx, scanRef.current, 'revealing', p);
             }
 
@@ -342,9 +342,25 @@ export function SimpleDoom() {
           } else if (curStage === 'done') {
             const costume = costumeRef.current ?? forgeDoctorDoomCostume();
             costumeRef.current = costume;
-            if (scanRef.current) {
-              const realAssets = realAssetsRef.current ?? getLoadedRealCosplayAssets();
-              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets);
+            const realAssets = realAssetsRef.current ?? getLoadedRealCosplayAssets();
+            const video = videoRef.current;
+
+            // Live wearable AR mode: keep tracking live movement so walking, jumping & arms stay clothed!
+            if (video && video.readyState >= 2 && video.videoWidth > 0 && wCtx) {
+              renderCameraFrame(wCtx, video, bgRef.current ?? document.createElement('canvas'));
+              if (tCtx) renderTrackFrame(tCtx, video);
+
+              if (scannerReadyRef.current && now - lastMlAtRef.current >= 22) {
+                lastMlAtRef.current = now;
+                const monoTs = Math.max(prevTsRef.current + 1, Math.round(now));
+                prevTsRef.current = monoTs;
+                scanRef.current = tracker.scanFrame(track, monoTs);
+              }
+              if (scanRef.current) {
+                renderer.drawDoomSuitComposite(dCtx, work, scanRef.current, costume, elapsed, realAssets, false);
+              }
+            } else if (scanRef.current) {
+              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets, true);
             }
           }
         }
@@ -442,24 +458,25 @@ export function SimpleDoom() {
       sCtx.drawImage(work, 0, 0);
     }
 
-    // Read body & face measurements from exact snapped moment cleanly
+    // Read body & face measurements from exact snapped moment, while keeping camera running live!
     const monoTs = Math.max(prevTsRef.current + 1, Math.round(performance.now()));
     prevTsRef.current = monoTs;
     scanRef.current = tracker.scanFrame(track, monoTs);
     costumeRef.current = forgeDoctorDoomCostume();
+    rendererRef.current?.resetClothInertia();
     lockedRef.current = true;
 
-    stopCamera();
     sound.shutter();
     sound.startStorm();
     sound.thunder(0.55, -0.4, 0.25);
     setStageSync('dimming');
-  }, [setStageSync, stopCamera]);
+  }, [setStageSync]);
 
   const handleReset = useCallback(() => {
     sound.stopAmbient(0.25);
     sound.click();
     stopCamera();
+    rendererRef.current?.resetClothInertia();
     setScreenDimOpacity(0);
     setStormFlash(false);
     lockedRef.current = false;

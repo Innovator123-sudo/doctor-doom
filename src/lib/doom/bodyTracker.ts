@@ -176,7 +176,8 @@ export class DoomBodyTracker {
     this.smoothed = raw.map((lm, i) => {
       const prev = this.smoothed![i];
       const delta = Math.hypot(lm.x - prev.x, lm.y - prev.y);
-      const alpha = delta > 0.08 ? 0.65 : 0.42;
+      // Responsive real-time tracking during jumps, walks & fast arm motion
+      const alpha = delta > 0.045 ? 0.78 : delta > 0.015 ? 0.58 : 0.44;
       return {
         x: prev.x + (lm.x - prev.x) * alpha,
         y: prev.y + (lm.y - prev.y) * alpha,

@@ -59,11 +59,12 @@ function drawArmPhotoPiece(
   if (len < 12) return;
   const angle = Math.atan2(jointB.y - jointA.y, jointB.x - jointA.x) - Math.PI * 0.5;
   const totalH = len * (1 + topOverhangFrac + botOverhangFrac);
+  const effW = clamp(totalH * 0.44, thickness * 0.62, thickness);
   ctx.save();
   ctx.translate(jointA.x, jointA.y);
   ctx.rotate(angle);
   if (flipX) ctx.scale(-1, 1);
-  ctx.drawImage(sprite, -thickness * 0.5, -len * topOverhangFrac, thickness, totalH);
+  ctx.drawImage(sprite, -effW * 0.5, -len * topOverhangFrac, effW, totalH);
   ctx.restore();
 }
 
@@ -125,6 +126,18 @@ export class DoomOverlayRenderer {
   private cachedAssets: RealCosplayAssets | null | undefined;
   private cachedWidth = 0;
   private cachedHeight = 0;
+  private prevShoulderX: number | null = null;
+  private prevShoulderY: number | null = null;
+  private clothSway = 0;
+  private clothLift = 0;
+
+  resetClothInertia() {
+    this.prevShoulderX = null;
+    this.prevShoulderY = null;
+    this.clothSway = 0;
+    this.clothLift = 0;
+    this.cachedComposite = null;
+  }
 
   private getCustomMask(fit: DoomBodyFit, lightBiasX: number, roomWarmth: number): HTMLCanvasElement {
     const yawBucket = Math.round(fit.faceYaw * 12);
@@ -326,14 +339,16 @@ export class DoomOverlayRenderer {
     costume: ForgedDoomCostume,
     elapsedMs: number,
     realAssets?: RealCosplayAssets | null,
+    freezeCache = false,
   ) {
     const { fit, measurements, maskCanvas } = scan;
     const { width: w, height: h, sL, sR, shoulderMid, shoulderWidth: sw, torsoHeight: th, shoulderRoll } = fit;
     if (!this.layerCanvas || !this.lowFreqCanvas || !this.suitCanvas) return;
 
     // The storm/reveal stages hold a single snapped frame and scan, so the suit composite
-    // is static apart from the gauntlet pulse. Reuse it instead of redrawing every frame.
+    // is static apart from the gauntlet pulse. Reuse it when freezeCache is true.
     if (
+      freezeCache &&
       this.cachedComposite === this.suitCanvas &&
       this.cachedSourceFrame === sourceFrame &&
       this.cachedScan === scan &&
@@ -350,19 +365,42 @@ export class DoomOverlayRenderer {
       return;
     }
 
-    [this.layerCanvas, this.lowFreqCanvas, this.suitCanvas].forEach((cvs) => {
+    const lfW = Math.max(64, Math.round(w * 0.25));
+    const lfH = Math.max(64, Math.round(h * 0.25));
+    [this.layerCanvas, this.suitCanvas].forEach((cvs) => {
       if (cvs.width !== w || cvs.height !== h) {
         cvs.width = w;
         cvs.height = h;
       }
     });
+    if (this.lowFreqCanvas.width !== lfW || this.lowFreqCanvas.height !== lfH) {
+      this.lowFreqCanvas.width = lfW;
+      this.lowFreqCanvas.height = lfH;
+    }
 
-    // Build low-frequency blurred body shading map (keeps macro shadows, removes printed shirt logos)
+    // Track smooth cloth sway & jump bounce inertia from shoulder movement (real wearable cloth feel)
+    if (this.prevShoulderX !== null && this.prevShoulderY !== null) {
+      const dx = shoulderMid.x - this.prevShoulderX;
+      const dy = shoulderMid.y - this.prevShoulderY;
+      if (Math.hypot(dx, dy) < w * 0.25) {
+        const targetSway = clamp(-dx * 0.0045, -0.14, 0.14);
+        const targetLift = clamp(-dy * 0.36, -18, 18);
+        this.clothSway = this.clothSway * 0.72 + targetSway * 0.28;
+        this.clothLift = this.clothLift * 0.72 + targetLift * 0.28;
+      } else {
+        this.clothSway *= 0.5;
+        this.clothLift *= 0.5;
+      }
+    }
+    this.prevShoulderX = shoulderMid.x;
+    this.prevShoulderY = shoulderMid.y;
+
+    // Build fast 1/4-res blurred body shading map (smooth 60fps tracking, removes T-shirt prints)
     const lfCtx = this.lowFreqCanvas.getContext('2d');
     if (lfCtx) {
-      lfCtx.clearRect(0, 0, w, h);
-      lfCtx.filter = 'blur(18px)';
-      lfCtx.drawImage(sourceFrame, 0, 0, w, h);
+      lfCtx.clearRect(0, 0, lfW, lfH);
+      lfCtx.filter = 'blur(4px)';
+      lfCtx.drawImage(sourceFrame, 0, 0, lfW, lfH);
       lfCtx.filter = 'none';
     }
 
@@ -406,10 +444,10 @@ export class DoomOverlayRenderer {
     sCtx.filter = `brightness(${brightness.toFixed(2)}) contrast(1.04) blur(0.35px)`;
 
     if (realAssets) {
-      // 1. Studio-Photographed Articulated Titanium Thighs, Knees, Shins & Sabaton Boots
-      if (fit.hasLegs || fit.hasHips) {
-        const gLegUpper = clamp(sw * 0.36, 36, 160);
-        const gLegLower = clamp(sw * 0.34, 34, 150);
+      // 1. Studio-Photographed Articulated Titanium Thighs, Knees, Shins & Boots (strictly when full legs are visible!)
+      if (fit.hasLegs) {
+        const gLegUpper = clamp(sw * 0.36, 36, 150);
+        const gLegLower = clamp(sw * 0.34, 34, 140);
         const legsConfig = [
           { leg: fit.legLeft, flipX: false },
           { leg: fit.legRight, flipX: true },
@@ -422,9 +460,10 @@ export class DoomOverlayRenderer {
 
       // 2. Studio-Photographed Green Wool Cloak, Tunic, Twin Brass Clasps, Chains & Stitched Leather Belt
       // Inside torso-cape.png (599x780), shoulders span u = 0.19..0.81 (0.62) and clavicles sit at v = 0.16
-      const torsoDrawW = Math.max(sw / 0.62, fit.hipWidth * 1.66, sw * 1.56);
-      const torsoDrawH = clamp(th * 2.52, torsoDrawW * 1.24, torsoDrawW * 1.54);
-      const torsoOffsetY = -torsoDrawH * 0.16;
+      const torsoDrawW = Math.max(sw / 0.62, fit.hipWidth * 1.56, sw * 1.54);
+      const torsoDrawH = clamp(th * 2.48, torsoDrawW * 1.22, torsoDrawW * 1.48);
+      const torsoOffsetY = -torsoDrawH * 0.16 + this.clothLift * 0.45;
+      const capeAngle = shoulderRoll + this.clothSway * 0.7;
 
       const hoodScaleRaw = Math.max(
         fit.eyeDist / (0.21465 * 460),
@@ -439,7 +478,7 @@ export class DoomOverlayRenderer {
         lCtx.clearRect(0, 0, w, h);
         lCtx.save();
         lCtx.translate(shoulderMid.x, shoulderMid.y);
-        lCtx.rotate(shoulderRoll);
+        lCtx.rotate(capeAngle);
         lCtx.drawImage(realAssets.torsoCape, -torsoDrawW * 0.5, torsoOffsetY, torsoDrawW, torsoDrawH);
 
         // Apply gentle directional room lighting gradient across the wool cape (no texture bleed)
@@ -453,17 +492,7 @@ export class DoomOverlayRenderer {
           dirGrad.addColorStop(0, 'rgba(255, 250, 236, 0.10)');
           dirGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0)');
           dirGrad.addColorStop(1, 'rgba(2, 10, 5, 0.24)');
-          // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
-      if (Math.abs(measurements.ambientWarmth) > 0.06) {
-        sCtx.fillStyle =
-          measurements.ambientWarmth > 0
-            ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
-            : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
-        sCtx.globalCompositeOperation = 'source-atop';
-        sCtx.fillRect(0, 0, w, h);
-        sCtx.globalCompositeOperation = 'source-over';
-      }
-    } else {
+        } else {
           dirGrad.addColorStop(0, 'rgba(2, 10, 5, 0.24)');
           dirGrad.addColorStop(0.45, 'rgba(0, 0, 0, 0)');
           dirGrad.addColorStop(1, 'rgba(255, 250, 236, 0.10)');
@@ -473,20 +502,10 @@ export class DoomOverlayRenderer {
         lCtx.fillRect(-torsoDrawW * 0.5, torsoOffsetY, torsoDrawW, torsoDrawH);
         lCtx.restore();
         sCtx.drawImage(this.layerCanvas, 0, 0);
-        // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
-      if (Math.abs(measurements.ambientWarmth) > 0.06) {
-        sCtx.fillStyle =
-          measurements.ambientWarmth > 0
-            ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
-            : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
-        sCtx.globalCompositeOperation = 'source-atop';
-        sCtx.fillRect(0, 0, w, h);
-        sCtx.globalCompositeOperation = 'source-over';
-      }
-    } else {
+      } else {
         sCtx.save();
         sCtx.translate(shoulderMid.x, shoulderMid.y);
-        sCtx.rotate(shoulderRoll);
+        sCtx.rotate(capeAngle);
         sCtx.drawImage(realAssets.torsoCape, -torsoDrawW * 0.5, torsoOffsetY, torsoDrawW, torsoDrawH);
         sCtx.restore();
       }
@@ -500,17 +519,17 @@ export class DoomOverlayRenderer {
         const cowlH = Math.max(40, cowlBotY - cowlTopY);
         const cowlX = (fit.eyeMid.x + shoulderMid.x) * 0.5;
         sCtx.translate(cowlX, cowlTopY + cowlH * 0.5);
-        sCtx.rotate((fit.headRoll + shoulderRoll) * 0.5);
+        sCtx.rotate((fit.headRoll + capeAngle) * 0.5);
         sCtx.drawImage(realAssets.neckCowl, -cowlW * 0.5, -cowlH * 0.5, cowlW, cowlH);
         sCtx.restore();
       }
 
-      // 3. Full Articulated Brushed Titanium Arms & Gauntlets (continuous shoulder-to-hand like Schematic 01)
+      // 3. Full Articulated Brushed Titanium Arms & Gauntlets anchored cleanly at outer shoulders
       const shVecX = (sR.x - sL.x) / Math.max(1, sw);
       const shVecY = (sR.y - sL.y) / Math.max(1, sw);
-      const armOutShift = sw * 0.045;
+      const armOutShift = sw * 0.05;
       const armUpperW = clamp(sw * 0.34, 34, 152);
-      const armForearmW = clamp(sw * 0.32, 32, 144);
+      const armForearmW = clamp(sw * 0.31, 32, 140);
       const armsConfig = [
         { arm: fit.armLeft, flipX: false, outSign: -1 },
         { arm: fit.armRight, flipX: true, outSign: 1 },
@@ -543,27 +562,17 @@ export class DoomOverlayRenderer {
       if (lCtxCover) {
         lCtxCover.clearRect(0, 0, w, h);
         lCtxCover.save();
-        lCtxCover.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y);
-        lCtxCover.rotate(fit.headRoll);
+        lCtxCover.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y + this.clothLift * 0.18);
+        lCtxCover.rotate(fit.headRoll + this.clothSway * 0.15);
         lCtxCover.drawImage(realAssets.hoodMask, maskOffsetX, maskOffsetY, hoodDrawW, hoodDrawH);
 
-        // Room directional key light + subtle ambient warmth balance across hood & titanium mask
+        // Room directional key light balance across hood & titanium mask
         const mGrad = lCtxCover.createLinearGradient(-hoodDrawW * 0.4, 0, hoodDrawW * 0.4, 0);
         if (measurements.lightBiasX < 0) {
           mGrad.addColorStop(0, 'rgba(255, 248, 236, 0.12)');
           mGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
           mGrad.addColorStop(1, 'rgba(4, 12, 8, 0.22)');
-          // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
-      if (Math.abs(measurements.ambientWarmth) > 0.06) {
-        sCtx.fillStyle =
-          measurements.ambientWarmth > 0
-            ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
-            : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
-        sCtx.globalCompositeOperation = 'source-atop';
-        sCtx.fillRect(0, 0, w, h);
-        sCtx.globalCompositeOperation = 'source-over';
-      }
-    } else {
+        } else {
           mGrad.addColorStop(0, 'rgba(4, 12, 8, 0.22)');
           mGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
           mGrad.addColorStop(1, 'rgba(255, 248, 236, 0.12)');
@@ -579,32 +588,24 @@ export class DoomOverlayRenderer {
         sCtx.shadowOffsetY = 6;
         sCtx.drawImage(this.layerCanvas, 0, 0);
         sCtx.restore();
-        // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
-      if (Math.abs(measurements.ambientWarmth) > 0.06) {
-        sCtx.fillStyle =
-          measurements.ambientWarmth > 0
-            ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
-            : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
-        sCtx.globalCompositeOperation = 'source-atop';
-        sCtx.fillRect(0, 0, w, h);
-        sCtx.globalCompositeOperation = 'source-over';
-      }
-    } else {
+      } else {
         sCtx.save();
-        sCtx.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y);
-        sCtx.rotate(fit.headRoll);
+        sCtx.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y + this.clothLift * 0.18);
+        sCtx.rotate(fit.headRoll + this.clothSway * 0.15);
         sCtx.drawImage(realAssets.hoodMask, maskOffsetX, maskOffsetY, hoodDrawW, hoodDrawH);
         sCtx.restore();
       }
+
       // Subtle color warmth calibration matching ambient room light temperature across real armor & hood
       if (Math.abs(measurements.ambientWarmth) > 0.06) {
+        sCtx.save();
         sCtx.fillStyle =
           measurements.ambientWarmth > 0
             ? `rgba(255, 224, 178, ${clamp(measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`
             : `rgba(176, 220, 255, ${clamp(-measurements.ambientWarmth * 0.08, 0, 0.08).toFixed(3)})`;
         sCtx.globalCompositeOperation = 'source-atop';
         sCtx.fillRect(0, 0, w, h);
-        sCtx.globalCompositeOperation = 'source-over';
+        sCtx.restore();
       }
     } else {
       // Fallback procedural layer when PNG assets are still preloading
@@ -724,13 +725,17 @@ export class DoomOverlayRenderer {
     // Subtle Latverian arcane glow on visible gauntlets
     this.drawArcaneGauntletGlow(ctx, fit, elapsedMs);
 
-    this.cachedComposite = this.suitCanvas;
-    this.cachedSourceFrame = sourceFrame;
-    this.cachedScan = scan;
-    this.cachedCostume = costume;
-    this.cachedAssets = realAssets;
-    this.cachedWidth = w;
-    this.cachedHeight = h;
+    if (freezeCache) {
+      this.cachedComposite = this.suitCanvas;
+      this.cachedSourceFrame = sourceFrame;
+      this.cachedScan = scan;
+      this.cachedCostume = costume;
+      this.cachedAssets = realAssets;
+      this.cachedWidth = w;
+      this.cachedHeight = h;
+    } else {
+      this.cachedComposite = null;
+    }
   }
 
   /**
@@ -888,26 +893,16 @@ export class DoomOverlayRenderer {
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    hands.forEach((hand, hIdx) => {
-      const r = clamp(fit.shoulderWidth * 0.21, 20, 58) * pulse;
+    hands.forEach((hand) => {
+      const r = clamp(fit.shoulderWidth * 0.16, 14, 42) * pulse;
       const g = ctx.createRadialGradient(hand.x, hand.y, 0, hand.x, hand.y, r);
-      g.addColorStop(0, 'rgba(180, 255, 215, 0.36)');
-      g.addColorStop(0.45, 'rgba(69, 255, 150, 0.26)');
+      g.addColorStop(0, 'rgba(130, 255, 188, 0.12)');
+      g.addColorStop(0.55, 'rgba(52, 224, 132, 0.06)');
       g.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(hand.x, hand.y, r, 0, Math.PI * 2);
       ctx.fill();
-
-      for (let k = 0; k < 3; k += 1) {
-        const ang = elapsedMs * 0.005 + hIdx * 1.4 + (k * Math.PI * 2) / 3;
-        const sx = hand.x + Math.cos(ang) * r * 0.56;
-        const sy = hand.y + Math.sin(ang) * r * 0.56;
-        ctx.fillStyle = k % 2 === 0 ? '#8affbd' : '#e8c77b';
-        ctx.beginPath();
-        ctx.arc(sx, sy, 2.2, 0, Math.PI * 2);
-        ctx.fill();
-      }
     });
     ctx.restore();
   }

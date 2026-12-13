@@ -116,7 +116,7 @@ export function extractDoomBodyFit(
   const sR = swapShoulders ? rawS11 : rawS12;
 
   const shoulderMid = mid(sL, sR, sL.visible || sR.visible);
-  const shoulderWidth = Math.max(width * 0.16, bounds.w * 0.34, dist(sL, sR));
+  const rawShoulderSpan = dist(sL, sR);
   const shoulderRoll = clamp(Math.atan2(sR.y - sL.y, sR.x - sL.x), -0.35, 0.35);
 
   // Face points: nose (0), eyes (2, 5), ears (7, 8), mouth corners (9, 10)
@@ -125,21 +125,29 @@ export function extractDoomBodyFit(
       ? toPt(landmarks[0], width, height)
       : {
           x: shoulderMid.x,
-          y: Math.max(height * 0.1, shoulderMid.y - shoulderWidth * 0.44),
+          y: Math.max(height * 0.1, shoulderMid.y - Math.max(width * 0.16, rawShoulderSpan) * 0.44),
           visible: false,
         };
 
   const hasEyes = Boolean(landmarks && isConfident(landmarks[2], 0.22) && isConfident(landmarks[5], 0.22));
   const rawEyeA = hasEyes
     ? toPt(landmarks![2], width, height)
-    : { x: rawNose.x - shoulderWidth * 0.085, y: rawNose.y - shoulderWidth * 0.075, visible: false };
+    : {
+        x: rawNose.x - Math.max(width * 0.14, rawShoulderSpan) * 0.085,
+        y: rawNose.y - Math.max(width * 0.14, rawShoulderSpan) * 0.075,
+        visible: false,
+      };
   const rawEyeB = hasEyes
     ? toPt(landmarks![5], width, height)
-    : { x: rawNose.x + shoulderWidth * 0.085, y: rawNose.y - shoulderWidth * 0.075, visible: false };
+    : {
+        x: rawNose.x + Math.max(width * 0.14, rawShoulderSpan) * 0.085,
+        y: rawNose.y - Math.max(width * 0.14, rawShoulderSpan) * 0.075,
+        visible: false,
+      };
   const eyeL = rawEyeA.x <= rawEyeB.x ? rawEyeA : rawEyeB;
   const eyeR = rawEyeA.x <= rawEyeB.x ? rawEyeB : rawEyeA;
   const eyeMid = mid(eyeL, eyeR, hasEyes);
-  const eyeDist = Math.max(shoulderWidth * 0.13, dist(eyeL, eyeR));
+  const eyeDist = Math.max(width * 0.022, rawShoulderSpan * 0.12, dist(eyeL, eyeR));
   const headRoll = hasEyes
     ? clamp(Math.atan2(eyeR.y - eyeL.y, eyeR.x - eyeL.x), -0.42, 0.42)
     : shoulderRoll;
@@ -173,7 +181,11 @@ export function extractDoomBodyFit(
       ? earSpan * 1.14
       : hasEyes
         ? eyeDist * 2.95
-        : shoulderWidth * 0.44;
+        : Math.max(width * 0.14, rawShoulderSpan) * 0.44;
+  // Lock shoulderWidth to actual tracked pose shoulders (never let noisy room bounds inflate cape past shoulders!)
+  const shoulderWidth = hasPose
+    ? clamp(Math.max(rawShoulderSpan, rawFaceW * 1.78), width * 0.11, width * 0.68)
+    : clamp(Math.max(width * 0.15, bounds.w * 0.34, rawShoulderSpan), width * 0.14, rawFaceW * 2.65);
   const faceW = clamp(rawFaceW, shoulderWidth * 0.30, Math.min(width * 0.58, shoulderWidth * 0.74));
   const faceH = clamp(eyeToMouth * 2.38, faceW * 1.15, faceW * 1.56);
 
@@ -233,15 +245,30 @@ export function extractDoomBodyFit(
   const k26 = landmarks?.[26];
   const a27 = landmarks?.[27];
   const a28 = landmarks?.[28];
-  const hasLegs = Boolean(
+  const kneesConfident = Boolean(
     hasHips &&
       k25 &&
       k26 &&
-      isConfident(k25, 0.26) &&
-      isConfident(k26, 0.26) &&
-      k25.y < 0.95 &&
-      k26.y < 0.95,
+      isConfident(k25, 0.50) &&
+      isConfident(k26, 0.50) &&
+      k25.y > hL.y / height + 0.04 &&
+      k26.y > hR.y / height + 0.04 &&
+      k25.y < 0.94 &&
+      k26.y < 0.94,
   );
+  const anklesConfident = Boolean(
+    a27 &&
+      a28 &&
+      isConfident(a27, 0.42) &&
+      isConfident(a28, 0.42) &&
+      k25 &&
+      k26 &&
+      a27.y > k25.y + 0.05 &&
+      a28.y > k26.y + 0.05 &&
+      a27.y < 1.04 &&
+      a28.y < 1.04,
+  );
+  const hasLegs = Boolean(kneesConfident && anklesConfident);
 
   const pairLeg = (hipPt: Pt, kneeLm: PoseLandmark | undefined, ankleLm: PoseLandmark | undefined, sideDir: -1 | 1) => {
     const knee: Pt =
