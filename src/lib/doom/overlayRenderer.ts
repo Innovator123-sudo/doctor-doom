@@ -285,9 +285,11 @@ export class DoomOverlayRenderer {
     ctx.stroke();
 
     ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillStyle = scan.personFound ? '#6dffae' : '#e8c77b';
+    ctx.fillStyle = scan.handPinchArmed ? '#9effc8' : scan.personFound ? '#6dffae' : '#e8c77b';
     ctx.fillText(
-      `DOOM VISOR · ${scan.personFound ? 'BODY & FACE LOCKED' : 'CALIBRATING SUBJECT'}`,
+      scan.handPinchArmed
+        ? 'SNAP ARMED · FLICK FINGERS!'
+        : `DOOM VISOR · ${scan.personFound ? 'BODY & FACE LOCKED' : 'CALIBRATING SUBJECT'}`,
       panelX + 12,
       panelY + 21,
     );
@@ -562,30 +564,34 @@ export class DoomOverlayRenderer {
       });
       sCtx.restore();
 
-      // 4. Sleek 3D Emerald Wool Hood & Forged Titanium Mask (aligned strictly to eyeMid, clasp-safe cowl depth)
-      const yawShrink = 1 - Math.abs(fit.faceYaw) * 0.14;
+      // 4. Sleek 3D Emerald Wool Hood & Forged Titanium Mask (eye-locked 3D yaw/pitch/roll perspective)
+      const yawShrink = 1 - Math.abs(fit.faceYaw) * 0.16;
+      const pitchShrink = 1 - Math.abs(fit.facePitch) * 0.12;
       const hoodDrawW = 460 * hoodScale * yawShrink;
-      const hoodDrawH = 560 * hoodScale;
+      const hoodDrawH = 560 * hoodScale * pitchShrink;
       const maskOffsetX = -MASK_EYE_X * hoodDrawW;
       const maskOffsetY = -MASK_EYE_Y * hoodDrawH;
+      const eyeAnchorX = fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.06;
+      const eyeAnchorY = fit.eyeMid.y + fit.facePitch * fit.faceH * 0.04 + this.clothLift * 0.04;
 
       if (lCtxCover) {
         lCtxCover.clearRect(0, 0, w, h);
         lCtxCover.save();
-        lCtxCover.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y + this.clothLift * 0.18);
-        lCtxCover.rotate(fit.headRoll + this.clothSway * 0.15);
+        lCtxCover.translate(eyeAnchorX, eyeAnchorY);
+        lCtxCover.rotate(fit.headRoll);
         lCtxCover.drawImage(realAssets.hoodMask, maskOffsetX, maskOffsetY, hoodDrawW, hoodDrawH);
 
-        // Room directional key light balance across hood & titanium mask
+        // Directional room key light + yaw side-cheek depth shadow
+        const effectiveLight = clamp(measurements.lightBiasX - fit.faceYaw * 0.45, -1, 1);
         const mGrad = lCtxCover.createLinearGradient(-hoodDrawW * 0.4, 0, hoodDrawW * 0.4, 0);
-        if (measurements.lightBiasX < 0) {
-          mGrad.addColorStop(0, 'rgba(255, 248, 236, 0.12)');
+        if (effectiveLight < 0) {
+          mGrad.addColorStop(0, 'rgba(255, 248, 236, 0.13)');
           mGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
-          mGrad.addColorStop(1, 'rgba(4, 12, 8, 0.22)');
+          mGrad.addColorStop(1, 'rgba(2, 10, 6, 0.30)');
         } else {
-          mGrad.addColorStop(0, 'rgba(4, 12, 8, 0.22)');
+          mGrad.addColorStop(0, 'rgba(2, 10, 6, 0.30)');
           mGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
-          mGrad.addColorStop(1, 'rgba(255, 248, 236, 0.12)');
+          mGrad.addColorStop(1, 'rgba(255, 248, 236, 0.13)');
         }
         lCtxCover.globalCompositeOperation = 'source-atop';
         lCtxCover.fillStyle = mGrad;
@@ -593,21 +599,21 @@ export class DoomOverlayRenderer {
         lCtxCover.restore();
 
         sCtx.save();
-        sCtx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-        sCtx.shadowBlur = 14;
+        sCtx.shadowColor = 'rgba(0, 0, 0, 0.78)';
+        sCtx.shadowBlur = 16;
         sCtx.shadowOffsetY = 6;
         sCtx.drawImage(this.layerCanvas, 0, 0);
         sCtx.restore();
       } else {
         sCtx.save();
-        sCtx.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y + this.clothLift * 0.18);
-        sCtx.rotate(fit.headRoll + this.clothSway * 0.15);
+        sCtx.translate(eyeAnchorX, eyeAnchorY);
+        sCtx.rotate(fit.headRoll);
         sCtx.drawImage(realAssets.hoodMask, maskOffsetX, maskOffsetY, hoodDrawW, hoodDrawH);
         sCtx.restore();
       }
 
       // Fast hardware room exposure + color warmth calibration matching dim or warm bedrooms smoothly
-      const darknessAlpha = clamp(0.42 - measurements.ambientLuma * 0.82, 0, 0.34);
+      const darknessAlpha = clamp(0.48 - measurements.ambientLuma * 0.88, 0, 0.40);
       if (darknessAlpha > 0.02 || Math.abs(measurements.ambientWarmth) > 0.06) {
         sCtx.save();
         sCtx.globalCompositeOperation = 'source-atop';

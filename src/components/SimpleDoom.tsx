@@ -143,6 +143,13 @@ export function SimpleDoom() {
   const prevTsRef = useRef(0);
   const lastMlAtRef = useRef(0);
   const cueFlagsRef = useRef(new Set<string>());
+  const handleSnapRef = useRef<(() => void) | null>(null);
+  const snapMicRef = useRef<{
+    ctx: AudioContext;
+    analyser: AnalyserNode;
+    bins: Uint8Array<ArrayBuffer>;
+    avgHigh: number;
+  } | null>(null);
 
   const [stage, setStage] = useState<Stage>('landing');
   const [bodyLocked, setBodyLocked] = useState(false);
@@ -158,11 +165,20 @@ export function SimpleDoom() {
     setStage(next);
   }, []);
 
+  const stopSnapMic = useCallback(() => {
+    const mic = snapMicRef.current;
+    if (mic) {
+      void mic.ctx.close().catch(() => {});
+      snapMicRef.current = null;
+    }
+  }, []);
+
   const stopCamera = useCallback(() => {
+    stopSnapMic();
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
-  }, []);
+  }, [stopSnapMic]);
 
   const resizeStage = useCallback((force = false) => {
     if (!force && lockedRef.current) return;
@@ -274,14 +290,42 @@ export function SimpleDoom() {
               if (tCtx) renderTrackFrame(tCtx, video);
             }
 
-            if ((scannerReadyRef.current || tracker.isReady()) && now - lastMlAtRef.current >= 22) {
+            if ((scannerReadyRef.current || tracker.isReady()) && now - lastMlAtRef.current >= 16) {
               lastMlAtRef.current = now;
               const monoTs = Math.max(prevTsRef.current + 1, Math.round(now));
               prevTsRef.current = monoTs;
-              scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT);
+              scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT, true);
             }
 
-            if (scanRef.current) {
+            // Detect finger snap via HandLandmarker OR microphone percussive snap (armed after 650ms)
+            let snapTriggered = Boolean(elapsed > 650 && scanRef.current?.handSnapDetected);
+            const mic = snapMicRef.current;
+            if (!snapTriggered && mic && elapsed > 650) {
+              mic.analyser.getByteFrequencyData(mic.bins);
+              let highSum = 0;
+              let highN = 0;
+              let lowSum = 0;
+              let lowN = 0;
+              for (let i = 1; i <= 7 && i < mic.bins.length; i += 1) {
+                lowSum += mic.bins[i] / 255;
+                lowN += 1;
+              }
+              for (let i = 18; i <= 62 && i < mic.bins.length; i += 1) {
+                highSum += mic.bins[i] / 255;
+                highN += 1;
+              }
+              const lowMean = lowN ? lowSum / lowN : 0;
+              const highMean = highN ? highSum / highN : 0;
+              if (highMean > Math.max(0.11, mic.avgHigh * 4.4) && highMean > lowMean * 1.25) {
+                snapTriggered = true;
+              } else {
+                mic.avgHigh = mic.avgHigh * 0.92 + highMean * 0.08;
+              }
+            }
+
+            if (snapTriggered) {
+              handleSnapRef.current?.();
+            } else if (scanRef.current) {
               renderer.drawBodyScanHud(dCtx, scanRef.current, elapsed);
               const locked = scanRef.current.personFound;
               if (locked !== bodyLockedRef.current) {
@@ -353,6 +397,9 @@ export function SimpleDoom() {
 
             if (elapsed >= REVEAL_MS) {
               setScreenDimOpacity(0);
+              tracker.resetSmoothing();
+              renderer.resetClothInertia();
+              lastMlAtRef.current = 0;
               setStageSync('done');
             }
           } else if (curStage === 'done') {
@@ -361,19 +408,24 @@ export function SimpleDoom() {
             const realAssets = realAssetsRef.current ?? getLoadedRealCosplayAssets();
             const video = videoRef.current;
 
-            // Live wearable AR mode: keep tracking live movement so walking, jumping & arms stay clothed!
-            if (video && video.readyState >= 2 && video.videoWidth > 0 && wCtx) {
-              renderCameraFrame(wCtx, video, bgRef.current ?? document.createElement('canvas'));
-              if (tCtx) renderTrackFrame(tCtx, video);
-
-              if ((scannerReadyRef.current || tracker.isReady()) && now - lastMlAtRef.current >= 22) {
-                lastMlAtRef.current = now;
-                const monoTs = Math.max(prevTsRef.current + 1, Math.round(now));
-                prevTsRef.current = monoTs;
-                scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT);
+            // Live wearable AR mode: keep video running and track every move smoothly
+            if (video && video.videoWidth > 0 && wCtx) {
+              if (video.paused) {
+                void video.play().catch(() => {});
               }
-              if (scanRef.current) {
-                renderer.drawDoomSuitComposite(dCtx, work, scanRef.current, costume, elapsed, realAssets, false);
+              if (video.readyState >= 2) {
+                renderCameraFrame(wCtx, video, bgRef.current ?? document.createElement('canvas'));
+                if (tCtx) renderTrackFrame(tCtx, video);
+
+                if ((scannerReadyRef.current || tracker.isReady()) && now - lastMlAtRef.current >= 16) {
+                  lastMlAtRef.current = now;
+                  const monoTs = Math.max(prevTsRef.current + 1, Math.round(now));
+                  prevTsRef.current = monoTs;
+                  scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT, false);
+                }
+                if (scanRef.current) {
+                  renderer.drawDoomSuitComposite(dCtx, work, scanRef.current, costume, elapsed, realAssets, false);
+                }
               }
             } else if (scanRef.current) {
               renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets, true);
@@ -418,20 +470,51 @@ export function SimpleDoom() {
 
     try {
       stopCamera();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {
-          facingMode: 'user',
-          aspectRatio: { ideal: 16 / 9 },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-      });
+      const videoConstraints: MediaTrackConstraints = {
+        facingMode: 'user',
+        aspectRatio: { ideal: 16 / 9 },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      };
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          video: videoConstraints,
+        });
+      } catch {
+        // Fallback seamlessly to video-only if microphone permission was denied
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: videoConstraints,
+        });
+      }
       streamRef.current = stream;
       const video = videoRef.current;
       if (video) {
         video.srcObject = stream;
         await video.play();
+      }
+
+      // Attach lightweight acoustic finger-snap analyser if mic track is available
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.length > 0 && typeof AudioContext !== 'undefined') {
+        try {
+          const audioCtx = new AudioContext();
+          const src = audioCtx.createMediaStreamSource(new MediaStream([audioTracks[0]]));
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 512;
+          analyser.smoothingTimeConstant = 0.2;
+          src.connect(analyser);
+          snapMicRef.current = {
+            ctx: audioCtx,
+            analyser,
+            bins: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
+            avgHigh: 0.04,
+          };
+        } catch {
+          stopSnapMic();
+        }
       }
       trackerRef.current?.resetSmoothing();
       setStageSync('scanning');
@@ -446,7 +529,7 @@ export function SimpleDoom() {
       setErrorMsg('Camera access is needed to scan your body and build the costume.');
       setStageSync('error');
     }
-  }, [resizeStage, setStageSync, stopCamera]);
+  }, [resizeStage, setStageSync, stopCamera, stopSnapMic]);
 
   const handleSnap = useCallback(() => {
     const display = displayRef.current;
@@ -474,10 +557,11 @@ export function SimpleDoom() {
       sCtx.drawImage(work, 0, 0);
     }
 
-    // Read body & face measurements from exact snapped moment, while keeping camera running live!
+    // Stop acoustic mic trigger once snap occurs, while keeping camera video running live!
+    stopSnapMic();
     const monoTs = Math.max(prevTsRef.current + 1, Math.round(performance.now()));
     prevTsRef.current = monoTs;
-    scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT);
+    scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT, false);
     costumeRef.current = forgeDoctorDoomCostume();
     rendererRef.current?.resetClothInertia();
     lockedRef.current = true;
@@ -486,7 +570,11 @@ export function SimpleDoom() {
     sound.startStorm();
     sound.thunder(0.55, -0.4, 0.25);
     setStageSync('dimming');
-  }, [setStageSync]);
+  }, [setStageSync, stopSnapMic]);
+
+  useEffect(() => {
+    handleSnapRef.current = handleSnap;
+  }, [handleSnap]);
 
   const handleReset = useCallback(() => {
     sound.stopAmbient(0.25);
@@ -533,10 +621,10 @@ export function SimpleDoom() {
     stage === 'done';
 
   const scanningStatus = !scannerReady
-    ? 'Camera live · warming scanner (Snap ready)'
+    ? 'Camera live · warming AI tracker (Snap ready)'
     : bodyLocked
-      ? 'Face & body locked · click Snap'
-      : 'Align head & chest · click Snap';
+      ? 'Locked · snap fingers or press Snap'
+      : 'Step into frame · snap fingers or press Snap';
 
   return (
     <main

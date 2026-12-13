@@ -14,6 +14,22 @@ type PoseVideoRunner = {
   close?: () => void;
 };
 
+type FaceVideoRunner = {
+  detectForVideo: (
+    video: TexImageSource,
+    timestampMs: number,
+  ) => { faceLandmarks?: PoseLandmark[][] };
+  close?: () => void;
+};
+
+type HandVideoRunner = {
+  detectForVideo: (
+    video: TexImageSource,
+    timestampMs: number,
+  ) => { landmarks?: PoseLandmark[][] };
+  close?: () => void;
+};
+
 type SegmentVideoRunner = {
   segmentForVideo: (
     video: TexImageSource,
@@ -31,6 +47,8 @@ export interface BodyScanFrame {
   landmarks: PoseLandmark[] | null;
   personFound: boolean;
   confidence: number;
+  handSnapDetected: boolean;
+  handPinchArmed: boolean;
   maskCanvas: HTMLCanvasElement;
   contourCanvas: HTMLCanvasElement;
 }
@@ -47,13 +65,21 @@ function rgbToHex(r: number, g: number, b: number) {
 export class DoomBodyTracker {
   private fileset: unknown = null;
   private poseVideo: PoseVideoRunner | null = null;
+  private faceVideo: FaceVideoRunner | null = null;
+  private handVideo: HandVideoRunner | null = null;
   private segVideo: SegmentVideoRunner | null = null;
   private loadingPromise: Promise<void> | null = null;
   private smoothed: PoseLandmark[] | null = null;
+  private faceSmoothed: PoseLandmark[] | null = null;
   private lastPoseAt = 0;
+  private lastFaceAt = 0;
   private lastMaskTime = 0;
   private lastQuickLuma = 0.45;
   private lastValidBounds: { x: number; y: number; w: number; h: number } | null = null;
+  private pinchArmedAt = 0;
+  private pinchMinRatio = 1;
+  private prevPinchRatio = 1;
+  private lastHandSnapAt = 0;
 
   private mlBoostCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private maskSmall = typeof document !== 'undefined' ? document.createElement('canvas') : null;
@@ -64,7 +90,7 @@ export class DoomBodyTracker {
 
   async init(): Promise<boolean> {
     if (typeof window === 'undefined') return false;
-    if (this.poseVideo || this.segVideo) return true;
+    if (this.poseVideo || this.faceVideo || this.segVideo) return true;
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
@@ -79,8 +105,8 @@ export class DoomBodyTracker {
       const fileset = this.fileset as Parameters<typeof vision.PoseLandmarker.createFromOptions>[0];
 
       if (!this.poseVideo) {
-        const opts = (delegate: 'GPU' | 'CPU') => ({
-          baseOptions: { modelAssetPath: '/mediapipe/models/pose_landmarker_lite.task', delegate },
+        const opts = (modelAssetPath: string, delegate: 'GPU' | 'CPU') => ({
+          baseOptions: { modelAssetPath, delegate },
           runningMode: 'VIDEO' as const,
           numPoses: 1,
           minPoseDetectionConfidence: 0.22,
@@ -88,13 +114,63 @@ export class DoomBodyTracker {
           minTrackingConfidence: 0.22,
           outputSegmentationMasks: false,
         });
-        try {
-          this.poseVideo = (await vision.PoseLandmarker.createFromOptions(fileset, opts('GPU'))) as never;
-        } catch {
+        const candidates: [string, 'GPU' | 'CPU'][] = [
+          ['/mediapipe/models/pose_landmarker_full.task', 'GPU'],
+          ['/mediapipe/models/pose_landmarker_full.task', 'CPU'],
+          ['/mediapipe/models/pose_landmarker_lite.task', 'GPU'],
+          ['/mediapipe/models/pose_landmarker_lite.task', 'CPU'],
+        ];
+        for (const [modelPath, delegate] of candidates) {
           try {
-            this.poseVideo = (await vision.PoseLandmarker.createFromOptions(fileset, opts('CPU'))) as never;
+            this.poseVideo = (await vision.PoseLandmarker.createFromOptions(
+              fileset,
+              opts(modelPath, delegate),
+            )) as never;
+            break;
           } catch {
             this.poseVideo = null;
+          }
+        }
+      }
+
+      if (!this.faceVideo) {
+        const fOpts = (delegate: 'GPU' | 'CPU') => ({
+          baseOptions: { modelAssetPath: '/mediapipe/models/face_landmarker.task', delegate },
+          runningMode: 'VIDEO' as const,
+          numFaces: 1,
+          minFaceDetectionConfidence: 0.25,
+          minFacePresenceConfidence: 0.25,
+          minTrackingConfidence: 0.25,
+          outputFaceBlendshapes: false,
+          outputFacialTransformationMatrixes: false,
+        });
+        try {
+          this.faceVideo = (await vision.FaceLandmarker.createFromOptions(fileset, fOpts('GPU'))) as never;
+        } catch {
+          try {
+            this.faceVideo = (await vision.FaceLandmarker.createFromOptions(fileset, fOpts('CPU'))) as never;
+          } catch {
+            this.faceVideo = null;
+          }
+        }
+      }
+
+      if (!this.handVideo) {
+        const hOpts = (delegate: 'GPU' | 'CPU') => ({
+          baseOptions: { modelAssetPath: '/mediapipe/models/hand_landmarker.task', delegate },
+          runningMode: 'VIDEO' as const,
+          numHands: 2,
+          minHandDetectionConfidence: 0.3,
+          minHandPresenceConfidence: 0.3,
+          minTrackingConfidence: 0.3,
+        });
+        try {
+          this.handVideo = (await vision.HandLandmarker.createFromOptions(fileset, hOpts('GPU'))) as never;
+        } catch {
+          try {
+            this.handVideo = (await vision.HandLandmarker.createFromOptions(fileset, hOpts('CPU'))) as never;
+          } catch {
+            this.handVideo = null;
           }
         }
       }
@@ -117,7 +193,7 @@ export class DoomBodyTracker {
         }
       }
 
-      return Boolean(this.poseVideo || this.segVideo);
+      return Boolean(this.poseVideo || this.faceVideo || this.segVideo);
     })().catch(() => {
       this.initPromise = null;
       return false;
@@ -127,14 +203,19 @@ export class DoomBodyTracker {
   }
 
   isReady(): boolean {
-    return Boolean(this.poseVideo || this.segVideo);
+    return Boolean(this.poseVideo || this.faceVideo || this.segVideo);
   }
 
   resetSmoothing() {
     this.smoothed = null;
+    this.faceSmoothed = null;
     this.prevMaskArr = null;
     this.lastPoseAt = 0;
+    this.lastFaceAt = 0;
     this.lastValidBounds = null;
+    this.pinchArmedAt = 0;
+    this.pinchMinRatio = 1;
+    this.prevPinchRatio = 1;
   }
 
   private prepareMlInput(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement {
@@ -173,8 +254,8 @@ export class DoomBodyTracker {
     }
 
     if (!raw || raw.length === 0) {
-      // Hold valid scanned pose for up to 3.2s so dim-frame flickers never jump to doorway edges
-      if (this.smoothed && now - this.lastPoseAt < 3200) return this.smoothed;
+      // Short 240ms hold bridges 1-2 frame motion blurs without ever freezing in an old spot!
+      if (this.smoothed && now - this.lastPoseAt < 240) return this.smoothed;
       return null;
     }
 
@@ -187,8 +268,7 @@ export class DoomBodyTracker {
     this.smoothed = raw.map((lm, i) => {
       const prev = this.smoothed![i];
       const delta = Math.hypot(lm.x - prev.x, lm.y - prev.y);
-      // Responsive real-time tracking during jumps, walks & fast arm motion
-      const alpha = delta > 0.045 ? 0.78 : delta > 0.015 ? 0.58 : 0.44;
+      const alpha = delta > 0.025 ? 0.9 : delta > 0.008 ? 0.72 : 0.48;
       return {
         x: prev.x + (lm.x - prev.x) * alpha,
         y: prev.y + (lm.y - prev.y) * alpha,
@@ -197,6 +277,66 @@ export class DoomBodyTracker {
       };
     });
     return this.smoothed;
+  }
+
+  private smoothFaceLandmarks(raw: PoseLandmark[] | null, now: number): PoseLandmark[] | null {
+    if (!raw || raw.length < 455) {
+      if (this.faceSmoothed && now - this.lastFaceAt < 220) return this.faceSmoothed;
+      return null;
+    }
+    this.lastFaceAt = now;
+    if (!this.faceSmoothed || this.faceSmoothed.length !== raw.length) {
+      this.faceSmoothed = raw.map((lm) => ({ ...lm }));
+      return this.faceSmoothed;
+    }
+    const noseD = Math.hypot(raw[1].x - this.faceSmoothed[1].x, raw[1].y - this.faceSmoothed[1].y);
+    const alpha = noseD > 0.02 ? 0.92 : noseD > 0.005 ? 0.76 : 0.56;
+    for (let i = 0; i < raw.length; i += 1) {
+      const p = this.faceSmoothed[i];
+      const c = raw[i];
+      p.x += (c.x - p.x) * alpha;
+      p.y += (c.y - p.y) * alpha;
+      p.z = (p.z ?? 0) + ((c.z ?? 0) - (p.z ?? 0)) * alpha;
+    }
+    return this.faceSmoothed;
+  }
+
+  private detectFingerSnap(hands: PoseLandmark[][] | undefined, now: number): { snapped: boolean; armed: boolean } {
+    if (!hands || hands.length === 0) {
+      if (now - this.pinchArmedAt > 360) this.pinchArmedAt = 0;
+      return { snapped: false, armed: this.pinchArmedAt > 0 };
+    }
+    let bestPinch = 2.0;
+    for (const hand of hands) {
+      if (hand.length < 13) continue;
+      const palm = Math.max(0.03, Math.hypot(hand[0].x - hand[9].x, hand[0].y - hand[9].y));
+      const dMid = Math.hypot(hand[4].x - hand[12].x, hand[4].y - hand[12].y) / palm;
+      const dIdx = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y) / palm;
+      const ratio = Math.min(dMid, dIdx);
+      if (ratio < bestPinch) bestPinch = ratio;
+    }
+
+    let snapped = false;
+    if (bestPinch < 0.45) {
+      this.pinchArmedAt = now;
+      this.pinchMinRatio = Math.min(this.pinchMinRatio, bestPinch);
+    } else if (
+      this.pinchArmedAt > 0 &&
+      now - this.pinchArmedAt < 380 &&
+      now - this.lastHandSnapAt > 1200 &&
+      bestPinch > 0.72 &&
+      (bestPinch - this.prevPinchRatio > 0.16 || bestPinch - this.pinchMinRatio > 0.30)
+    ) {
+      snapped = true;
+      this.lastHandSnapAt = now;
+      this.pinchArmedAt = 0;
+      this.pinchMinRatio = 1;
+    } else if (now - this.pinchArmedAt > 380) {
+      this.pinchArmedAt = 0;
+      this.pinchMinRatio = 1;
+    }
+    this.prevPinchRatio = bestPinch;
+    return { snapped, armed: this.pinchArmedAt > 0 };
   }
 
   private updateMasks(
@@ -516,7 +656,13 @@ export class DoomBodyTracker {
     };
   }
 
-  scanFrame(sourceCanvas: HTMLCanvasElement, timestampMs: number, targetWidth?: number, targetHeight?: number): BodyScanFrame {
+  scanFrame(
+    sourceCanvas: HTMLCanvasElement,
+    timestampMs: number,
+    targetWidth?: number,
+    targetHeight?: number,
+    enableHands = false,
+  ): BodyScanFrame {
     const outW = targetWidth ?? sourceCanvas.width;
     const outH = targetHeight ?? sourceCanvas.height;
     const mlInput = this.prepareMlInput(sourceCanvas);
@@ -529,6 +675,26 @@ export class DoomBodyTracker {
       }
     } catch {
       rawLandmarks = null;
+    }
+
+    let rawFace: PoseLandmark[] | null = null;
+    try {
+      if (this.faceVideo) {
+        const fres = this.faceVideo.detectForVideo(mlInput, timestampMs);
+        rawFace = fres.faceLandmarks?.[0] ?? null;
+      }
+    } catch {
+      rawFace = null;
+    }
+
+    let handSnap = { snapped: false, armed: false };
+    if (enableHands && this.handVideo) {
+      try {
+        const hres = this.handVideo.detectForVideo(mlInput, timestampMs);
+        handSnap = this.detectFingerSnap(hres.landmarks, timestampMs);
+      } catch {
+        handSnap = { snapped: false, armed: false };
+      }
     }
 
     let conf: Float32Array | null = null;
@@ -554,22 +720,34 @@ export class DoomBodyTracker {
     }
 
     const smoothedLandmarks = this.smoothLandmarks(rawLandmarks, timestampMs);
-    const { bounds, personCoverage } = this.updateMasks(conf, mw, mh, outW, outH, smoothedLandmarks);
-    const fit = extractDoomBodyFit(smoothedLandmarks, outW, outH, bounds);
+    const smoothedFace = this.smoothFaceLandmarks(rawFace, timestampMs);
+    const { bounds, personCoverage } = this.updateMasks(
+      conf,
+      mw,
+      mh,
+      outW,
+      outH,
+      smoothedLandmarks ?? smoothedFace,
+    );
+    const fit = extractDoomBodyFit(smoothedLandmarks, outW, outH, bounds, smoothedFace);
     const measurements = this.measureBodyAndCloth(sourceCanvas, fit, outW, outH);
 
-    const confidence = smoothedLandmarks
-      ? [0, 11, 12].reduce((acc, idx) => acc + (smoothedLandmarks[idx]?.visibility ?? 0.4), 0) / 3
-      : personCoverage > 0.08
-        ? 0.5
-        : 0.2;
+    const confidence = smoothedFace
+      ? 0.92
+      : smoothedLandmarks
+        ? [0, 11, 12].reduce((acc, idx) => acc + (smoothedLandmarks[idx]?.visibility ?? 0.4), 0) / 3
+        : personCoverage > 0.08
+          ? 0.5
+          : 0.2;
 
     return {
       fit,
       measurements,
       landmarks: smoothedLandmarks,
-      personFound: Boolean(smoothedLandmarks) || personCoverage > 0.05,
+      personFound: Boolean(smoothedLandmarks || smoothedFace) || personCoverage > 0.05,
       confidence,
+      handSnapDetected: handSnap.snapped,
+      handPinchArmed: handSnap.armed,
       maskCanvas: this.maskCanvas!,
       contourCanvas: this.contourCanvas!,
     };
@@ -577,8 +755,12 @@ export class DoomBodyTracker {
 
   dispose() {
     this.poseVideo?.close?.();
+    this.faceVideo?.close?.();
+    this.handVideo?.close?.();
     this.segVideo?.close?.();
     this.poseVideo = null;
+    this.faceVideo = null;
+    this.handVideo = null;
     this.segVideo = null;
   }
 }

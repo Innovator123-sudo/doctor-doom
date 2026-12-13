@@ -22,6 +22,7 @@ export interface BodyClothMeasurements {
   faceHeightPx: number;
   /** Asymmetric face rotation (-1 = turned screen-left, +1 = turned screen-right). */
   faceYaw: number;
+  facePitch?: number;
   /** Ambient horizontal light direction (-1 = brighter left, +1 = brighter right). */
   lightBiasX: number;
   ambientLuma: number;
@@ -56,6 +57,7 @@ export interface DoomBodyFit {
   faceW: number;
   faceH: number;
   faceYaw: number;
+  facePitch: number;
   headRoll: number;
   armLeft: { shoulder: Pt; elbow: Pt; wrist: Pt };
   armRight: { shoulder: Pt; elbow: Pt; wrist: Pt };
@@ -91,43 +93,66 @@ function toPt(lm: PoseLandmark, width: number, height: number): Pt {
 }
 
 /**
- * Extracts screen-oriented anatomical landmarks, face yaw, jaw height, and limb vectors
- * so the Doctor Doom mask & suit overlay adapt accurately to the wearer's real face and clothes.
+ * Extracts screen-oriented anatomical landmarks, 3D face orientation (fused with FaceLandmarker when available),
+ * and limb vectors so the Doctor Doom mask & suit follow real-time motion cleanly without lag.
  */
 export function extractDoomBodyFit(
   landmarks: PoseLandmark[] | null,
   width: number,
   height: number,
   bounds: { x: number; y: number; w: number; h: number },
+  faceLandmarks?: PoseLandmark[] | null,
 ): DoomBodyFit {
+  const hasFaceMesh = Boolean(faceLandmarks && faceLandmarks.length >= 455);
+  const fmPt = (idx: number): Pt => ({
+    x: (faceLandmarks![idx].x ?? 0.5) * width,
+    y: (faceLandmarks![idx].y ?? 0.5) * height,
+    visible: true,
+  });
+
   const hasShoulders = Boolean(
     landmarks && isConfident(landmarks[11], 0.16) && isConfident(landmarks[12], 0.16),
   );
-  const hasFaceCore = Boolean(
-    landmarks &&
-      (isConfident(landmarks[0], 0.18) ||
-        (isConfident(landmarks[2], 0.18) && isConfident(landmarks[5], 0.18))),
-  );
+  const hasFaceCore =
+    hasFaceMesh ||
+    Boolean(
+      landmarks &&
+        (isConfident(landmarks[0], 0.18) ||
+          (isConfident(landmarks[2], 0.18) && isConfident(landmarks[5], 0.18))),
+    );
   const hasPose = hasShoulders || hasFaceCore;
 
-  // Estimate head position first so shoulders can anchor cleanly below face even when bottom-clipped in 16:9
-  const hasEyes = Boolean(landmarks && isConfident(landmarks[2], 0.18) && isConfident(landmarks[5], 0.18));
-  const preliminaryFaceCenterX = hasEyes
-    ? ((landmarks![2].x + landmarks![5].x) * 0.5) * width
-    : landmarks && isConfident(landmarks[0], 0.18)
-      ? landmarks[0].x * width
-      : bounds.x + bounds.w * 0.5;
-  const preliminaryFaceCenterY = hasEyes
-    ? ((landmarks![2].y + landmarks![5].y) * 0.5) * height
-    : landmarks && isConfident(landmarks[0], 0.18)
-      ? landmarks[0].y * height
-      : bounds.y + bounds.h * 0.24;
-  const preliminaryEyeDist = hasEyes
-    ? Math.max(
-        width * 0.024,
-        Math.hypot((landmarks![5].x - landmarks![2].x) * width, (landmarks![5].y - landmarks![2].y) * height),
-      )
-    : bounds.w * 0.12;
+  // Compute exact 3D eye & face box from 468-pt FaceLandmarker first (highest fidelity), falling back to Pose
+  const fmEyeA = hasFaceMesh ? mid(fmPt(33), fmPt(133), true) : null;
+  const fmEyeB = hasFaceMesh ? mid(fmPt(362), fmPt(263), true) : null;
+  const fmNose = hasFaceMesh ? fmPt(1) : null;
+  const fmEyeMid = fmEyeA && fmEyeB ? mid(fmEyeA, fmEyeB, true) : null;
+  const fmEyeDist = fmEyeA && fmEyeB ? dist(fmEyeA, fmEyeB) : 0;
+
+  const hasEyes =
+    hasFaceMesh || Boolean(landmarks && isConfident(landmarks[2], 0.18) && isConfident(landmarks[5], 0.18));
+  const preliminaryFaceCenterX = fmEyeMid
+    ? fmEyeMid.x
+    : hasEyes
+      ? ((landmarks![2].x + landmarks![5].x) * 0.5) * width
+      : landmarks && isConfident(landmarks[0], 0.18)
+        ? landmarks[0].x * width
+        : bounds.x + bounds.w * 0.5;
+  const preliminaryFaceCenterY = fmEyeMid
+    ? fmEyeMid.y
+    : hasEyes
+      ? ((landmarks![2].y + landmarks![5].y) * 0.5) * height
+      : landmarks && isConfident(landmarks[0], 0.18)
+        ? landmarks[0].y * height
+        : bounds.y + bounds.h * 0.24;
+  const preliminaryEyeDist = fmEyeDist > 4
+    ? fmEyeDist
+    : hasEyes
+      ? Math.max(
+          width * 0.024,
+          Math.hypot((landmarks![5].x - landmarks![2].x) * width, (landmarks![5].y - landmarks![2].y) * height),
+        )
+      : bounds.w * 0.12;
   const estShoulderY = Math.min(height * 0.96, preliminaryFaceCenterY + preliminaryEyeDist * 2.85);
   const estHalfShoulder = clamp(preliminaryEyeDist * 3.25, width * 0.08, width * 0.28);
 
@@ -156,9 +181,9 @@ export function extractDoomBodyFit(
   const rawShoulderSpan = dist(sL, sR);
   const shoulderRoll = clamp(Math.atan2(sR.y - sL.y, sR.x - sL.x), -0.35, 0.35);
 
-  // Face points: nose (0), eyes (2, 5), ears (7, 8), mouth corners (9, 10)
-  const rawNose =
-    landmarks && isConfident(landmarks[0], 0.18)
+  const rawNose = fmNose
+    ? fmNose
+    : landmarks && isConfident(landmarks[0], 0.18)
       ? toPt(landmarks[0], width, height)
       : {
           x: shoulderMid.x,
@@ -166,64 +191,90 @@ export function extractDoomBodyFit(
           visible: false,
         };
 
-  const rawEyeA = hasEyes
-    ? toPt(landmarks![2], width, height)
-    : {
-        x: rawNose.x - Math.max(width * 0.14, rawShoulderSpan) * 0.085,
-        y: rawNose.y - Math.max(width * 0.14, rawShoulderSpan) * 0.075,
-        visible: false,
-      };
-  const rawEyeB = hasEyes
-    ? toPt(landmarks![5], width, height)
-    : {
-        x: rawNose.x + Math.max(width * 0.14, rawShoulderSpan) * 0.085,
-        y: rawNose.y - Math.max(width * 0.14, rawShoulderSpan) * 0.075,
-        visible: false,
-      };
+  const rawEyeA = fmEyeA
+    ? fmEyeA
+    : hasEyes
+      ? toPt(landmarks![2], width, height)
+      : {
+          x: rawNose.x - Math.max(width * 0.14, rawShoulderSpan) * 0.085,
+          y: rawNose.y - Math.max(width * 0.14, rawShoulderSpan) * 0.075,
+          visible: false,
+        };
+  const rawEyeB = fmEyeB
+    ? fmEyeB
+    : hasEyes
+      ? toPt(landmarks![5], width, height)
+      : {
+          x: rawNose.x + Math.max(width * 0.14, rawShoulderSpan) * 0.085,
+          y: rawNose.y - Math.max(width * 0.14, rawShoulderSpan) * 0.075,
+          visible: false,
+        };
   const eyeL = rawEyeA.x <= rawEyeB.x ? rawEyeA : rawEyeB;
   const eyeR = rawEyeA.x <= rawEyeB.x ? rawEyeB : rawEyeA;
   const eyeMid = mid(eyeL, eyeR, hasEyes);
-  const eyeDist = Math.max(width * 0.022, rawShoulderSpan * 0.12, dist(eyeL, eyeR));
+  const eyeDist = Math.max(width * 0.022, fmEyeDist || rawShoulderSpan * 0.12, dist(eyeL, eyeR));
   const headRoll = hasEyes
-    ? clamp(Math.atan2(eyeR.y - eyeL.y, eyeR.x - eyeL.x), -0.42, 0.42)
+    ? clamp(Math.atan2(eyeR.y - eyeL.y, eyeR.x - eyeL.x), -0.52, 0.52)
     : shoulderRoll;
 
-  const hasMouth = Boolean(landmarks && isConfident(landmarks[9], 0.22) && isConfident(landmarks[10], 0.22));
-  const mouthCenter = hasMouth
-    ? mid(toPt(landmarks![9], width, height), toPt(landmarks![10], width, height), true)
-    : { x: rawNose.x, y: rawNose.y + eyeDist * 0.68, visible: false };
+  const hasMouth =
+    hasFaceMesh || Boolean(landmarks && isConfident(landmarks[9], 0.22) && isConfident(landmarks[10], 0.22));
+  const mouthCenter = hasFaceMesh
+    ? mid(fmPt(61), fmPt(291), true)
+    : hasMouth
+      ? mid(toPt(landmarks![9], width, height), toPt(landmarks![10], width, height), true)
+      : { x: rawNose.x, y: rawNose.y + eyeDist * 0.68, visible: false };
 
-  // Estimate head yaw (-1..+1) from nose offset relative to eyes/ears
-  const hasEars = Boolean(landmarks && isConfident(landmarks[7], 0.2) && isConfident(landmarks[8], 0.2));
   let earSpan = 0;
   let faceYaw = 0;
-  if (hasEars) {
-    const eA = toPt(landmarks![7], width, height);
-    const eB = toPt(landmarks![8], width, height);
-    const earL = eA.x <= eB.x ? eA : eB;
-    const earR = eA.x <= eB.x ? eB : eA;
-    earSpan = dist(earL, earR);
-    if (earSpan > 16) {
-      faceYaw = clamp(((rawNose.x - (earL.x + earR.x) * 0.5) / (earSpan * 0.5)) * 1.15, -0.55, 0.55);
+  let facePitch = 0;
+  let meshFaceW = 0;
+  let meshFaceH = 0;
+
+  if (hasFaceMesh) {
+    const chL = fmPt(234);
+    const chR = fmPt(454);
+    const browTop = fmPt(10);
+    const chinBot = fmPt(152);
+    meshFaceW = dist(chL, chR) * 1.08;
+    meshFaceH = dist(browTop, chinBot) * 1.14;
+    const chMidX = (chL.x + chR.x) * 0.5;
+    faceYaw = clamp(((rawNose.x - chMidX) / Math.max(12, meshFaceW * 0.44)) * 1.1, -0.62, 0.62);
+    facePitch = clamp((rawNose.y - (eyeMid.y + meshFaceH * 0.17)) / Math.max(12, meshFaceH * 0.34), -0.35, 0.35);
+  } else {
+    const hasEars = Boolean(landmarks && isConfident(landmarks[7], 0.2) && isConfident(landmarks[8], 0.2));
+    if (hasEars) {
+      const eA = toPt(landmarks![7], width, height);
+      const eB = toPt(landmarks![8], width, height);
+      const earL = eA.x <= eB.x ? eA : eB;
+      const earR = eA.x <= eB.x ? eB : eA;
+      earSpan = dist(earL, earR);
+      if (earSpan > 16) {
+        faceYaw = clamp(((rawNose.x - (earL.x + earR.x) * 0.5) / (earSpan * 0.5)) * 1.15, -0.55, 0.55);
+      }
+    } else if (hasEyes) {
+      faceYaw = clamp((rawNose.x - eyeMid.x) / Math.max(12, eyeDist), -0.45, 0.45);
     }
-  } else if (hasEyes) {
-    faceYaw = clamp((rawNose.x - eyeMid.x) / Math.max(12, eyeDist), -0.45, 0.45);
   }
 
-  // Exact face height from eye-to-mouth distance + forehead/chin proportions
   const eyeToMouth = Math.max(eyeDist * 0.65, dist(eyeMid, mouthCenter));
   const rawFaceW =
-    earSpan > eyeDist * 1.4
-      ? earSpan * 1.14
-      : hasEyes
-        ? eyeDist * 2.95
-        : Math.max(width * 0.14, rawShoulderSpan) * 0.44;
+    meshFaceW > 12
+      ? meshFaceW
+      : earSpan > eyeDist * 1.4
+        ? earSpan * 1.14
+        : hasEyes
+          ? eyeDist * 2.95
+          : Math.max(width * 0.14, rawShoulderSpan) * 0.44;
   // Lock shoulderWidth to actual tracked pose shoulders (never let noisy room bounds inflate cape past shoulders!)
   const shoulderWidth = hasPose
     ? clamp(Math.max(rawShoulderSpan, rawFaceW * 1.78), width * 0.11, width * 0.68)
     : clamp(Math.max(width * 0.15, bounds.w * 0.34, rawShoulderSpan), width * 0.14, rawFaceW * 2.65);
   const faceW = clamp(rawFaceW, shoulderWidth * 0.30, Math.min(width * 0.58, shoulderWidth * 0.74));
-  const faceH = clamp(eyeToMouth * 2.38, faceW * 1.15, faceW * 1.56);
+  const faceH =
+    meshFaceH > 12
+      ? clamp(meshFaceH, faceW * 1.12, faceW * 1.60)
+      : clamp(eyeToMouth * 2.38, faceW * 1.15, faceW * 1.56);
 
   // Hips & torso
   const rawH23 = landmarks && isConfident(landmarks[23], 0.24) ? toPt(landmarks[23], width, height) : null;
@@ -345,6 +396,7 @@ export function extractDoomBodyFit(
     faceW,
     faceH,
     faceYaw,
+    facePitch,
     headRoll,
     armLeft,
     armRight,
