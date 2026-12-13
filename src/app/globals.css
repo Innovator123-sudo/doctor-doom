@@ -64,21 +64,19 @@ button:disabled {
 }
 
 /* ============================================================
-   Doctor Doom Green UI, Centered Particle Core & Storm Curtain
+   Doctor Doom — full-screen scan, forge and reveal
    ============================================================ */
 
 .doom {
   position: relative;
-  display: grid;
+  height: 100svh;
   min-height: 100svh;
-  place-items: center;
   overflow: hidden;
-  padding: 24px 18px;
   background:
-    radial-gradient(circle at 50% 48%, rgba(45, 224, 125, 0.34), transparent 52%),
-    radial-gradient(circle at 18% 18%, rgba(38, 198, 112, 0.3), transparent 46%),
-    radial-gradient(circle at 84% 24%, rgba(232, 199, 123, 0.2), transparent 42%),
-    linear-gradient(145deg, #062b18 0%, #0e5230 40%, #093a23 72%, #135c38 100%);
+    radial-gradient(circle at 50% 42%, rgba(47, 143, 94, 0.32), transparent 48%),
+    radial-gradient(circle at 15% 16%, rgba(41, 117, 75, 0.24), transparent 44%),
+    radial-gradient(circle at 85% 88%, rgba(128, 92, 42, 0.15), transparent 46%),
+    #030b07;
   isolation: isolate;
 }
 
@@ -86,12 +84,12 @@ button:disabled {
   position: absolute;
   inset: 0;
   z-index: 0;
-  background-image: radial-gradient(rgba(168, 255, 206, 0.14) 0.7px, transparent 0.7px);
+  background-image: radial-gradient(rgba(168, 255, 206, 0.13) 0.7px, transparent 0.7px);
   background-size: 24px 24px;
   content: '';
-  opacity: 0.35;
-  -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 18%, transparent 78%);
-  mask-image: radial-gradient(circle at 50% 50%, #000 18%, transparent 78%);
+  opacity: 0.26;
+  -webkit-mask-image: radial-gradient(circle at 50% 48%, #000 12%, transparent 74%);
+  mask-image: radial-gradient(circle at 50% 48%, #000 12%, transparent 74%);
 }
 
 .doom__aura {
@@ -100,17 +98,18 @@ button:disabled {
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(circle at 50% 50%, rgba(69, 255, 150, 0.28), transparent 45%),
-    radial-gradient(circle at 68% 66%, rgba(232, 199, 123, 0.2), transparent 42%),
-    radial-gradient(circle at 30% 28%, rgba(30, 145, 86, 0.3), transparent 56%);
-  filter: blur(28px);
-  animation: doom-aurora 11s ease-in-out infinite alternate;
+    radial-gradient(circle at 50% 48%, rgba(69, 255, 150, 0.24), transparent 46%),
+    radial-gradient(circle at 68% 66%, rgba(232, 199, 123, 0.16), transparent 42%),
+    radial-gradient(circle at 28% 28%, rgba(30, 145, 86, 0.28), transparent 56%);
+  filter: blur(30px);
+  animation: doom-aurora 12s ease-in-out infinite alternate;
 }
 
 @keyframes doom-aurora {
   0% {
     transform: translate3d(-2%, -2%, 0) scale(1);
   }
+
   100% {
     transform: translate3d(2%, 2%, 0) scale(1.06);
   }
@@ -125,25 +124,12 @@ button:disabled {
   pointer-events: none;
 }
 
-.doom__curtain {
+.doom__grain {
   position: fixed;
   inset: 0;
   z-index: 4;
-  background: #020403;
   pointer-events: none;
-  transition: opacity 0.48s ease, background-color 0.08s linear;
-}
-
-.doom__curtain.is-flash {
-  background: #9bffca;
-}
-
-.doom__grain {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  pointer-events: none;
-  opacity: 0.04;
+  opacity: 0.055;
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.7'/%3E%3C/svg%3E");
 }
 
@@ -155,69 +141,22 @@ button:disabled {
   pointer-events: none;
 }
 
-.doom__panel {
-  position: relative;
-  z-index: 5;
-  display: flex;
-  width: min(100%, 420px);
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-}
+/* ── Full-screen live stage ───────────────────────────────── */
 
-.doom__hero {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 26px;
-}
-
-.doom__title {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: clamp(2.5rem, 6vw, 3.6rem);
-  font-weight: 360;
-  letter-spacing: -0.03em;
-  line-height: 1;
-}
-
-.doom__title em {
-  display: inline-block;
-  background: linear-gradient(108deg, #f8ecc9 0%, var(--gold) 38%, #63ffa6 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  font-style: italic;
-  font-weight: 400;
-  filter: drop-shadow(0 6px 26px rgba(6, 36, 20, 0.65));
-}
-
-.doom__frame {
-  position: relative;
-  width: min(100%, 350px);
-}
-
-.doom__portrait {
-  position: relative;
-  display: block;
+.doom__stage {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
   overflow: hidden;
-  aspect-ratio: 3 / 4;
-  border: 1px solid rgba(124, 255, 178, 0.36);
-  border-radius: 18px;
-  background: #04150c;
-  box-shadow:
-    0 28px 70px -28px rgba(3, 18, 10, 0.9),
-    0 0 44px -14px rgba(69, 255, 150, 0.34),
-    0 0 0 1px rgba(232, 199, 123, 0.14) inset;
-  transition: border-color 0.35s var(--ease), box-shadow 0.45s var(--ease);
+  background: #020604;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.55s ease, visibility 0.55s;
 }
 
-.doom__frame.is-doom .doom__portrait {
-  border-color: rgba(232, 199, 123, 0.68);
-  box-shadow:
-    0 28px 80px -24px rgba(3, 18, 10, 0.92),
-    0 0 64px -10px rgba(69, 255, 150, 0.48),
-    0 0 30px -12px rgba(232, 199, 123, 0.42);
+.doom__stage.is-visible {
+  opacity: 1;
+  visibility: visible;
 }
 
 .doom__canvas {
@@ -227,64 +166,153 @@ button:disabled {
   object-fit: cover;
 }
 
-.doom__frame-top-actions {
+.doom__stage-vignette {
   position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 6;
-  display: flex;
-  gap: 8px;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 50% 48%, transparent 46%, rgba(0, 3, 1, 0.44) 100%),
+    linear-gradient(180deg, rgba(0, 4, 2, 0.34) 0%, transparent 18%, transparent 76%, rgba(0, 4, 2, 0.4) 100%);
+  box-shadow: inset 0 0 120px 20px rgba(0, 3, 1, 0.34);
 }
 
-.doom__icon-btn {
-  display: inline-grid;
+/* ── Landing / permission / error ─────────────────────────── */
+
+.doom__hero {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
-  border: 1px solid rgba(232, 199, 123, 0.44);
-  border-radius: 50%;
-  background: rgba(6, 30, 18, 0.76);
-  color: var(--gold);
-  backdrop-filter: blur(8px);
-  transition: transform 0.2s var(--ease), border-color 0.2s var(--ease);
+  align-content: center;
+  padding: 36px 24px;
+  text-align: center;
 }
 
-.doom__icon-btn:hover {
-  border-color: var(--gold);
-  transform: translateY(-1px);
+.doom__sigil {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(82vw, 620px);
+  aspect-ratio: 460 / 560;
+  background: url('/doom/hood-mask-steel.png') center / contain no-repeat;
+  filter: grayscale(1) brightness(1.35) contrast(1.05);
+  opacity: 0.13;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  -webkit-mask-image: radial-gradient(ellipse at 50% 48%, #000 22%, transparent 68%);
+  mask-image: radial-gradient(ellipse at 50% 48%, #000 22%, transparent 68%);
 }
+
+.doom__kicker {
+  position: relative;
+  z-index: 1;
+  margin: 0 0 20px;
+  color: var(--gold);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.32em;
+  text-transform: uppercase;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.8);
+}
+
+.doom__title {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(4rem, 12.8vw, 9rem);
+  font-weight: 310;
+  letter-spacing: -0.055em;
+  line-height: 0.8;
+  text-wrap: balance;
+  text-shadow: 0 34px 90px rgba(2, 12, 7, 0.82);
+}
+
+.doom__title em {
+  display: block;
+  padding-bottom: 0.1em;
+  background: linear-gradient(104deg, #f8ecc9 0%, var(--gold) 38%, #65ffa8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-style: italic;
+  font-weight: 390;
+}
+
+.doom__wait {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  max-width: 310px;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  color: rgba(246, 255, 249, 0.72);
+  font-size: 12.5px;
+  letter-spacing: 0.03em;
+  line-height: 1.65;
+}
+
+.doom__spinner {
+  width: 30px;
+  height: 30px;
+  border: 1px solid rgba(232, 199, 123, 0.24);
+  border-top-color: var(--gold);
+  border-radius: 50%;
+  animation: doom-spin 1.05s linear infinite;
+}
+
+@keyframes doom-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.doom__error {
+  position: relative;
+  z-index: 1;
+  max-width: 340px;
+  margin: 0 0 28px;
+  color: #ffb6b6;
+  font-size: 12.5px;
+  line-height: 1.65;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.8);
+}
+
+/* ── Buttons ──────────────────────────────────────────────── */
 
 .doom__button {
   position: relative;
+  z-index: 1;
   display: inline-grid;
-  place-items: center;
-  min-width: 248px;
-  min-height: 58px;
+  min-width: min(86vw, 330px);
+  min-height: 64px;
   overflow: hidden;
-  margin-top: 20px;
+  place-items: center;
   padding: 0 32px;
-  border: 1px solid rgba(114, 255, 173, 0.62);
+  border: 1px solid rgba(232, 199, 123, 0.58);
   border-radius: 999px;
-  background: linear-gradient(112deg, #1b6e42 0%, #10492b 48%, #276e42 100%);
-  color: #f6fff9;
-  font-size: 11.5px;
+  background:
+    linear-gradient(112deg, rgba(26, 106, 64, 0.96) 0%, rgba(10, 49, 28, 0.98) 54%, rgba(65, 34, 39, 0.96) 100%);
+  color: var(--paper);
+  font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   box-shadow:
-    0 18px 44px -16px rgba(4, 24, 13, 0.88),
-    0 0 34px -8px rgba(69, 255, 150, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.24);
-  transition: transform 0.25s var(--ease), border-color 0.25s var(--ease), box-shadow 0.35s var(--ease);
+    0 22px 54px -20px rgba(2, 12, 7, 0.95),
+    0 0 38px -10px rgba(69, 255, 150, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  transition:
+    transform 0.25s var(--ease),
+    border-color 0.25s var(--ease),
+    box-shadow 0.35s var(--ease),
+    opacity 0.25s ease;
 }
 
-.doom__hero .doom__button {
-  margin-top: 0;
-}
-
-.doom__button-label {
-  position: relative;
-  z-index: 1;
+.doom__button--hero {
+  margin-top: 44px;
 }
 
 .doom__button::after {
@@ -296,14 +324,20 @@ button:disabled {
   background: linear-gradient(100deg, transparent, rgba(212, 255, 229, 0.28), transparent);
   content: '';
   transform: skewX(-18deg);
-  transition: left 0.7s var(--ease);
+  transition: left 0.75s var(--ease);
+}
+
+.doom__button-label {
+  position: relative;
+  z-index: 1;
 }
 
 .doom__button:hover:not(:disabled) {
   border-color: var(--gold);
   box-shadow:
-    0 0 0 1px rgba(232, 199, 123, 0.32),
-    0 22px 52px -16px rgba(69, 255, 150, 0.62);
+    0 0 0 1px rgba(232, 199, 123, 0.26),
+    0 26px 64px -18px rgba(69, 255, 150, 0.52),
+    0 0 44px -12px rgba(232, 199, 123, 0.42);
   transform: translateY(-2px);
 }
 
@@ -315,28 +349,303 @@ button:disabled {
   transform: translateY(0);
 }
 
-.doom__status-msg {
-  margin: 0;
-  color: #b7ffda;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+.doom__button:disabled {
+  border-color: rgba(232, 199, 123, 0.2);
+  opacity: 0.42;
+  box-shadow: 0 18px 42px -24px rgba(0, 0, 0, 0.8);
+  filter: saturate(0.45);
+  cursor: wait;
 }
 
-.doom__error {
-  margin: 0;
-  color: #ffb4b4;
-  font-size: 12.5px;
-  line-height: 1.5;
+.doom__icon-btn {
+  display: inline-grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border: 1px solid rgba(232, 199, 123, 0.42);
+  border-radius: 50%;
+  background: rgba(3, 12, 7, 0.58);
+  color: var(--gold);
+  box-shadow: 0 12px 30px -14px rgba(0, 0, 0, 0.9);
+  backdrop-filter: blur(12px);
+  transition: transform 0.2s var(--ease), border-color 0.2s var(--ease), background 0.2s ease;
 }
 
-@media (max-width: 520px) {
-  .doom {
-    padding: 18px 14px;
+.doom__icon-btn:hover {
+  border-color: var(--gold);
+  background: rgba(8, 24, 14, 0.82);
+  transform: translateY(-1px);
+}
+
+.doom__icon-btn:focus-visible,
+.doom__close:focus-visible,
+.doom__button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
+
+/* ── Live scan HUD ────────────────────────────────────────── */
+
+.doom__hud {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding:
+    calc(16px + env(safe-area-inset-top))
+    clamp(16px, 3.6vw, 40px)
+    calc(22px + env(safe-area-inset-bottom));
+  pointer-events: none;
+}
+
+.doom__hud::before,
+.doom__hud::after {
+  position: fixed;
+  right: 0;
+  left: 0;
+  height: 170px;
+  content: '';
+  pointer-events: none;
+  z-index: -1;
+}
+
+.doom__hud::before {
+  top: 0;
+  background: linear-gradient(180deg, rgba(0, 5, 2, 0.62), transparent);
+}
+
+.doom__hud::after {
+  bottom: 0;
+  height: 250px;
+  background: linear-gradient(0deg, rgba(0, 5, 2, 0.68), transparent);
+}
+
+.doom__scan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.doom__scan-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid rgba(232, 199, 123, 0.2);
+  border-radius: 999px;
+  background: rgba(3, 14, 8, 0.46);
+  color: rgba(246, 255, 249, 0.8);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  backdrop-filter: blur(12px);
+}
+
+.doom__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e8c77b;
+  box-shadow: 0 0 12px rgba(232, 199, 123, 0.9);
+  animation: doom-pulse 1.4s ease-in-out infinite;
+}
+
+.doom__dot.is-locked {
+  background: #64ffa4;
+  box-shadow: 0 0 14px rgba(100, 255, 164, 0.95);
+  animation: none;
+}
+
+@keyframes doom-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.85);
   }
 
-  .doom__frame {
-    width: min(100%, 320px);
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.doom__close {
+  display: inline-grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border: 1px solid rgba(246, 255, 249, 0.18);
+  border-radius: 50%;
+  background: rgba(3, 14, 8, 0.44);
+  color: rgba(246, 255, 249, 0.82);
+  pointer-events: auto;
+  backdrop-filter: blur(12px);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.doom__close:hover {
+  border-color: rgba(232, 199, 123, 0.6);
+  background: rgba(7, 22, 13, 0.78);
+}
+
+.doom__scan-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+
+.doom__scan-state {
+  min-height: 14px;
+  margin: 0;
+  color: rgba(232, 199, 123, 0.9);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.8);
+  transition: color 0.25s ease;
+}
+
+.doom__scan-state.is-locked {
+  color: #8dffbd;
+}
+
+.doom__button--snap {
+  min-width: min(80vw, 300px);
+  margin: 0;
+  pointer-events: auto;
+}
+
+.doom__scan-caption {
+  margin: 0;
+  color: rgba(246, 255, 249, 0.46);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+/* ── Finished portrait ────────────────────────────────────── */
+
+.doom__finish-actions {
+  position: fixed;
+  top: calc(16px + env(safe-area-inset-top));
+  right: clamp(16px, 3.6vw, 40px);
+  z-index: 7;
+  display: flex;
+  gap: 10px;
+}
+
+.doom__finish-foot {
+  position: fixed;
+  right: 0;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  left: 0;
+  z-index: 7;
+  display: flex;
+  justify-content: center;
+  padding: 0 20px;
+  pointer-events: none;
+}
+
+.doom__button--retake {
+  min-width: min(86vw, 330px);
+  pointer-events: auto;
+}
+
+/* ── Responsive ───────────────────────────────────────────── */
+
+@media (max-width: 520px) {
+  .doom__hero {
+    padding: 30px 20px;
+  }
+
+  .doom__title {
+    font-size: clamp(3.65rem, 19vw, 5.2rem);
+  }
+
+  .doom__kicker {
+    margin-bottom: 16px;
+    font-size: 7.5px;
+  }
+
+  .doom__button {
+    min-height: 60px;
+    font-size: 9.5px;
+  }
+
+  .doom__button--hero {
+    margin-top: 36px;
+  }
+
+  .doom__scan-brand {
+    padding: 9px 12px;
+    font-size: 7.5px;
+  }
+
+  .doom__scan-caption {
+    font-size: 7px;
+  }
+
+  .doom__finish-actions {
+    top: calc(12px + env(safe-area-inset-top));
+  }
+}
+
+@media (max-height: 700px) {
+  .doom__title {
+    font-size: clamp(3.2rem, 10vw, 5.6rem);
+  }
+
+  .doom__button--hero {
+    margin-top: 28px;
+  }
+
+  .doom__scan-foot {
+    gap: 10px;
+  }
+
+  .doom__button--snap {
+    min-height: 54px;
+  }
+
+  .doom__button--retake {
+    min-height: 54px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 560px) {
+  .doom__title {
+    font-size: clamp(3rem, 8vw, 4.8rem);
+  }
+
+  .doom__button--hero {
+    margin-top: 20px;
+  }
+
+  .doom__kicker {
+    margin-bottom: 10px;
+  }
+
+  .doom__finish-foot {
+    bottom: calc(14px + env(safe-area-inset-bottom));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doom__aura,
+  .doom__button::after {
+    animation: none;
+    display: none;
+  }
+
+  .doom__dot {
+    animation: none;
   }
 }
 

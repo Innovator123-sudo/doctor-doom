@@ -16,6 +16,33 @@ function smoother(t: number) {
   return c * c * (3 - 2 * c);
 }
 
+// Normalised eye-hole centres inside the 460 × 560 hood/mask plate.
+const MASK_EYE_X = 228 / 460;
+const MASK_EYE_Y = 260 / 560;
+
+function drawEmissiveEye(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  rx: number,
+  ry: number,
+  intensity: number,
+) {
+  if (intensity <= 0.01) return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, Math.max(rx, 1));
+  glow.addColorStop(0, `rgba(210, 255, 228, ${0.86 * intensity})`);
+  glow.addColorStop(0.24, `rgba(96, 255, 165, ${0.62 * intensity})`);
+  glow.addColorStop(0.62, `rgba(30, 224, 118, ${0.3 * intensity})`);
+  glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawLimbSprite(
   ctx: CanvasRenderingContext2D,
   sprite: CanvasImageSource,
@@ -114,6 +141,13 @@ export class DoomOverlayRenderer {
   private grainTile: HTMLCanvasElement | null = null;
   private customMaskCanvas: HTMLCanvasElement | null = null;
   private customMaskKey = '';
+  private cachedComposite: HTMLCanvasElement | null = null;
+  private cachedSourceFrame: HTMLCanvasElement | null = null;
+  private cachedScan: BodyScanFrame | null = null;
+  private cachedCostume: ForgedDoomCostume | null = null;
+  private cachedAssets: RealCosplayAssets | null | undefined;
+  private cachedWidth = 0;
+  private cachedHeight = 0;
 
   private getCustomMask(fit: DoomBodyFit, lightBiasX: number, roomWarmth: number): HTMLCanvasElement {
     const yawBucket = Math.round(fit.faceYaw * 12);
@@ -248,30 +282,23 @@ export class DoomOverlayRenderer {
         ctx.stroke();
       },
     );
-
-    ctx.fillStyle = 'rgba(4, 22, 13, 0.78)';
-    ctx.beginPath();
-    ctx.roundRect(12, 12, 188, 86, 10);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(114, 255, 173, 0.42)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillStyle = '#6dffae';
-    ctx.fillText(`SCAN · ${scan.personFound ? 'BODY LOCKED' : 'LOCATING'}`, 22, 31);
-    ctx.fillStyle = '#e6fff0';
-    ctx.fillText(`HEIGHT EST: ~${measurements.estimatedHeightCm} cm`, 22, 48);
-    ctx.fillText(`FACE / SHD: ${measurements.faceWidthPx}×${measurements.faceHeightPx} / ${measurements.shoulderSpanPx}px`, 22, 64);
-    ctx.fillText(`CLOTH KEY:`, 22, 81);
-    ctx.fillStyle = measurements.upperClothHex;
-    ctx.fillRect(92, 72, 12, 11);
-    ctx.fillStyle = measurements.lowerClothHex;
-    ctx.fillRect(108, 72, 12, 11);
-    ctx.strokeStyle = 'rgba(232, 199, 123, 0.7)';
-    ctx.strokeRect(92, 72, 12, 11);
-    ctx.strokeRect(108, 72, 12, 11);
     ctx.restore();
+  }
+
+  private drawEyeSocketShadows(ctx: CanvasRenderingContext2D, fit: DoomBodyFit) {
+    [fit.eyeL, fit.eyeR].forEach((eyePt) => {
+      ctx.save();
+      const er = Math.max(fit.faceW * 0.22, fit.eyeDist * 0.44);
+      const eyeShadow = ctx.createRadialGradient(eyePt.x, eyePt.y, er * 0.08, eyePt.x, eyePt.y, er);
+      eyeShadow.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
+      eyeShadow.addColorStop(0.62, 'rgba(0, 0, 0, 0.26)');
+      eyeShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = eyeShadow;
+      ctx.beginPath();
+      ctx.arc(eyePt.x, eyePt.y, er, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
   }
 
   /**
@@ -292,6 +319,25 @@ export class DoomOverlayRenderer {
     const { fit, measurements, maskCanvas } = scan;
     const { width: w, height: h, sL, sR, shoulderMid, shoulderWidth: sw, torsoHeight: th, shoulderRoll } = fit;
     if (!this.layerCanvas || !this.lowFreqCanvas || !this.suitCanvas) return;
+
+    // The storm/reveal stages hold a single snapped frame and scan, so the suit composite
+    // is static apart from the gauntlet pulse. Reuse it instead of redrawing every frame.
+    if (
+      this.cachedComposite === this.suitCanvas &&
+      this.cachedSourceFrame === sourceFrame &&
+      this.cachedScan === scan &&
+      this.cachedCostume === costume &&
+      this.cachedAssets === realAssets &&
+      this.cachedWidth === w &&
+      this.cachedHeight === h
+    ) {
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(sourceFrame, 0, 0, w, h);
+      this.drawEyeSocketShadows(ctx, fit);
+      ctx.drawImage(this.suitCanvas, 0, 0);
+      this.drawArcaneGauntletGlow(ctx, fit, elapsedMs);
+      return;
+    }
 
     [this.layerCanvas, this.lowFreqCanvas, this.suitCanvas].forEach((cvs) => {
       if (cvs.width !== w || cvs.height !== h) {
@@ -338,19 +384,7 @@ export class DoomOverlayRenderer {
     }
 
     // Deepen eye-socket shadow slightly like cosplay eye-black so real eyes glint cleanly through mask slits
-    [fit.eyeL, fit.eyeR].forEach((eyePt) => {
-      ctx.save();
-      const er = Math.max(fit.faceW * 0.22, fit.eyeDist * 0.44);
-      const eyeShadow = ctx.createRadialGradient(eyePt.x, eyePt.y, er * 0.08, eyePt.x, eyePt.y, er);
-      eyeShadow.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
-      eyeShadow.addColorStop(0.62, 'rgba(0, 0, 0, 0.26)');
-      eyeShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = eyeShadow;
-      ctx.beginPath();
-      ctx.arc(eyePt.x, eyePt.y, er, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    });
+    this.drawEyeSocketShadows(ctx, fit);
 
     const sCtx = this.suitCanvas.getContext('2d');
     if (!sCtx) return;
@@ -362,10 +396,10 @@ export class DoomOverlayRenderer {
 
     if (realAssets) {
       // 1. Full Articulated Leg Greaves & Armored Sabatons tucked under tunic skirt (full-body scans)
-      if (fit.hasLegs) {
-        const gLeg = clamp(sw * 0.36, 36, 158);
-        drawLimbSprite(sCtx, realAssets.shinBoot, fit.legLeft.hip, fit.legLeft.ankle, gLeg, 1.24, true);
-        drawLimbSprite(sCtx, realAssets.shinBoot, fit.legRight.hip, fit.legRight.ankle, gLeg, 1.24, false);
+      if (fit.hasLegs || fit.hasHips) {
+        const gLeg = clamp(sw * 0.33, 32, 152);
+        drawLimbSprite(sCtx, realAssets.shinBoot, fit.legLeft.knee, fit.legLeft.ankle, gLeg, 1.18, true);
+        drawLimbSprite(sCtx, realAssets.shinBoot, fit.legRight.knee, fit.legRight.ankle, gLeg, 1.18, false);
       }
 
       // 2. Studio-Photographed Green Wool Cloak, Tunic, Twin Brass Clasps, Chains & Stitched Leather Belt
@@ -465,13 +499,21 @@ export class DoomOverlayRenderer {
       const yawShrink = 1 - Math.abs(fit.faceYaw) * 0.14;
       const hoodDrawW = 460 * hoodScale * yawShrink;
       const hoodDrawH = 560 * hoodScale;
+      const eyePulse = 0.2 + 0.045 * Math.sin(elapsedMs * 0.0048);
+      const maskOffsetX = -MASK_EYE_X * hoodDrawW;
+      const maskOffsetY = -MASK_EYE_Y * hoodDrawH;
+      const holeLX = (177 / 460 - MASK_EYE_X) * hoodDrawW;
+      const holeRX = (278 / 460 - MASK_EYE_X) * hoodDrawW;
 
       if (lCtxCover) {
         lCtxCover.clearRect(0, 0, w, h);
         lCtxCover.save();
         lCtxCover.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y);
         lCtxCover.rotate(fit.headRoll);
-        lCtxCover.drawImage(realAssets.hoodMask, -hoodDrawW * 0.5, -hoodDrawH * 0.48, hoodDrawW, hoodDrawH);
+        // Green lenses sit behind the opened sockets, so the wearer's real eyes still read inside them.
+        drawEmissiveEye(lCtxCover, holeLX, 0, hoodDrawW * 0.13, hoodDrawH * 0.082, eyePulse);
+        drawEmissiveEye(lCtxCover, holeRX, 0, hoodDrawW * 0.13, hoodDrawH * 0.082, eyePulse);
+        lCtxCover.drawImage(realAssets.hoodMask, maskOffsetX, maskOffsetY, hoodDrawW, hoodDrawH);
 
         // Room directional key light balance across hood & titanium mask
         const mGrad = lCtxCover.createLinearGradient(-hoodDrawW * 0.4, 0, hoodDrawW * 0.4, 0);
@@ -486,7 +528,7 @@ export class DoomOverlayRenderer {
         }
         lCtxCover.globalCompositeOperation = 'source-atop';
         lCtxCover.fillStyle = mGrad;
-        lCtxCover.fillRect(-hoodDrawW * 0.5, -hoodDrawH * 0.48, hoodDrawW, hoodDrawH);
+        lCtxCover.fillRect(maskOffsetX, maskOffsetY, hoodDrawW, hoodDrawH);
         lCtxCover.restore();
 
         sCtx.save();
@@ -499,9 +541,19 @@ export class DoomOverlayRenderer {
         sCtx.save();
         sCtx.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y);
         sCtx.rotate(fit.headRoll);
-        sCtx.drawImage(realAssets.hoodMask, -hoodDrawW * 0.5, -hoodDrawH * 0.48, hoodDrawW, hoodDrawH);
+        drawEmissiveEye(sCtx, holeLX, 0, hoodDrawW * 0.13, hoodDrawH * 0.082, eyePulse);
+        drawEmissiveEye(sCtx, holeRX, 0, hoodDrawW * 0.13, hoodDrawH * 0.082, eyePulse);
+        sCtx.drawImage(realAssets.hoodMask, maskOffsetX, maskOffsetY, hoodDrawW, hoodDrawH);
         sCtx.restore();
       }
+
+      // Faint lens bloom spilling over the bevel so the sockets read as real light-up cosplay lenses.
+      sCtx.save();
+      sCtx.translate(fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.04, fit.eyeMid.y);
+      sCtx.rotate(fit.headRoll);
+      drawEmissiveEye(sCtx, holeLX, 0, hoodDrawW * 0.04, hoodDrawH * 0.026, eyePulse * 0.08);
+      drawEmissiveEye(sCtx, holeRX, 0, hoodDrawW * 0.04, hoodDrawH * 0.026, eyePulse * 0.08);
+      sCtx.restore();
     } else {
       // Fallback procedural layer when PNG assets are still preloading
       sCtx.save();
@@ -619,6 +671,14 @@ export class DoomOverlayRenderer {
 
     // Subtle Latverian arcane glow on visible gauntlets
     this.drawArcaneGauntletGlow(ctx, fit, elapsedMs);
+
+    this.cachedComposite = this.suitCanvas;
+    this.cachedSourceFrame = sourceFrame;
+    this.cachedScan = scan;
+    this.cachedCostume = costume;
+    this.cachedAssets = realAssets;
+    this.cachedWidth = w;
+    this.cachedHeight = h;
   }
 
   /**

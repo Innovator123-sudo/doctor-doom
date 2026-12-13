@@ -854,7 +854,7 @@ export function loadRealCosplayAssets(): Promise<RealCosplayAssets> {
     loadImageElement('/doom/torso-cape.png'),
     loadImageElement('/doom/arm-upper.png'),
     loadImageElement('/doom/arm-forearm.png'),
-    loadImageElement('/doom/hood-mask.png'),
+    loadImageElement('/doom/hood-mask-steel.png'),
     loadImageElement('/doom/shin-boot.png'),
     loadImageElement('/doom/neck-cowl.png'),
   ])
