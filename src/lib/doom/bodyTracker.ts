@@ -42,6 +42,16 @@ type SegmentVideoRunner = {
   close?: () => void;
 };
 
+export interface HandSnapDebug {
+  handDetected: boolean;
+  modelReady: boolean;
+  thumbTip: { x: number; y: number };
+  middleTip: { x: number; y: number };
+  middleJoint: { x: number; y: number };
+  ratio: number;
+  collided: boolean;
+}
+
 export interface BodyScanFrame {
   fit: DoomBodyFit;
   measurements: BodyClothMeasurements;
@@ -50,6 +60,8 @@ export interface BodyScanFrame {
   confidence: number;
   handSnapDetected: boolean;
   handPinchArmed: boolean;
+  handSnapDebug: HandSnapDebug | null;
+  handModelReady: boolean;
   /** Stable hysteresis flag: true once the wearer has turned their back to the camera. */
   facingAway: boolean;
   /** Multi-angle orientation view for seamless 360-degree armor switching. */
@@ -96,6 +108,7 @@ export class DoomBodyTracker {
   private lastHandAt = 0;
   private cachedHandSnap = false;
   private cachedHandArmed = false;
+  private cachedHandDebug: HandSnapDebug | null = null;
   private lastFaceSeenAt = 0;
   private faceEverSeen = false;
   private facingAway = false;
@@ -180,9 +193,9 @@ export class DoomBodyTracker {
           baseOptions: { modelAssetPath: '/mediapipe/models/hand_landmarker.task', delegate },
           runningMode: 'VIDEO' as const,
           numHands: 2,
-          minHandDetectionConfidence: 0.3,
-          minHandPresenceConfidence: 0.3,
-          minTrackingConfidence: 0.3,
+          minHandDetectionConfidence: 0.22,
+          minHandPresenceConfidence: 0.22,
+          minTrackingConfidence: 0.22,
         });
         try {
           this.handVideo = (await vision.HandLandmarker.createFromOptions(fileset, hOpts('GPU'))) as never;
@@ -213,7 +226,7 @@ export class DoomBodyTracker {
         }
       }
 
-      return Boolean(this.poseVideo || this.faceVideo || this.segVideo);
+      return Boolean(this.poseVideo || this.faceVideo || this.handVideo || this.segVideo);
     })().catch(() => {
       this.initPromise = null;
       return false;
@@ -238,6 +251,7 @@ export class DoomBodyTracker {
     this.lastHandAt = 0;
     this.cachedHandSnap = false;
     this.cachedHandArmed = false;
+    this.cachedHandDebug = null;
     this.lastFaceSeenAt = 0;
     this.faceEverSeen = false;
     this.facingAway = false;
@@ -328,34 +342,42 @@ export class DoomBodyTracker {
   }
 
   /**
-   * Robust thumb-to-middle "finger snap" recogniser.
+   * Direct webcam thumb + middle-finger collision detector (MediaPipe HandLandmarker).
    *
-   * MediaPipe gives us 21 points per hand. A real snap is a fast pinch between
-   * the thumb tip (4) and middle fingertip (12), usually followed by a rapid
-   * pop-open. We trigger on both the closure and the release, use palm-relative
-   * distances so it works at any camera distance, and debounce globally. This
-   * is far more forgiving than the old single-frame ratio gate.
+   * Triggers immediately whenever the thumb tip (4) joins/collides with the
+   * middle fingertip (12) OR middle finger DIP joint (11) using palm-relative
+   * distance so it works cleanly at any camera distance — even without requiring
+   * a fast pre-open motion blur frame.
    */
-  private detectFingerSnap(hands: PoseLandmark[][] | undefined, now: number): { snapped: boolean; armed: boolean } {
+  private detectFingerSnap(
+    hands: PoseLandmark[][] | undefined,
+    now: number,
+    outW: number,
+    outH: number,
+  ): { snapped: boolean; armed: boolean; debug: HandSnapDebug | null } {
     if (!hands || hands.length === 0) {
       this.cachedHandArmed = false;
-      return { snapped: false, armed: false };
+      return { snapped: false, armed: false, debug: null };
     }
 
     let snapped = false;
     let armed = false;
+    let bestDebug: HandSnapDebug | null = null;
+    let bestRatio = Infinity;
 
     for (let h = 0; h < hands.length; h += 1) {
       const hand = hands[h];
       if (!hand || hand.length < 21) continue;
-      // Palm-relative so the gesture works close to or far from the lens.
-      const palm = Math.max(0.016, Math.hypot(hand[0].x - hand[9].x, hand[0].y - hand[9].y));
-      const dMiddle = Math.hypot(hand[4].x - hand[12].x, hand[4].y - hand[12].y) / palm;
-      const dIndex = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y) / palm;
-      const ratio = Math.min(dMiddle, dIndex);
+
+      // Palm scale (wrist 0 -> middle MCP 9) normalizes distance at any depth.
+      const palm = Math.max(0.022, Math.hypot(hand[0].x - hand[9].x, hand[0].y - hand[9].y));
+      // Strict thumb tip (4) vs middle fingertip (12) & middle DIP joint (11) collision!
+      const dTip = Math.hypot(hand[4].x - hand[12].x, hand[4].y - hand[12].y) / palm;
+      const dDip = Math.hypot(hand[4].x - hand[11].x, hand[4].y - hand[11].y) / palm;
+      const ratio = Math.min(dTip, dDip);
 
       let state = this.handStates.get(h);
-      if (!state) {
+      if (!state || now - state.lastSeenAt > 650) {
         state = {
           minRatio: ratio,
           prevRatio: ratio,
@@ -364,58 +386,40 @@ export class DoomBodyTracker {
           lastSeenAt: now,
           wasPinched: false,
         };
-      } else if (now - state.lastSeenAt > 650) {
-        // Hand left the frame for a while: restart its gesture state.
-        state.minRatio = ratio;
-        state.prevRatio = ratio;
-        state.maxRatio = ratio;
-        state.contactAt = 0;
-        state.wasPinched = false;
       }
       state.lastSeenAt = now;
 
-      // Recent maximum decays over roughly half a second so a quick pinch is
-      // measured against a genuinely open hand, not an old pose.
-      state.maxRatio = Math.max(ratio, state.maxRatio * 0.95);
-      const wasOpen = state.maxRatio > 0.68;
-      const closingDrop = state.prevRatio - ratio;
+      // Direct collision check: thumb + middle finger joined/touching (<= 0.39 palm units)
+      const collided = dTip <= 0.39 || dDip <= 0.35;
+      // Armed proximity zone so user gets live visual lock right before collision
+      const near = ratio <= 0.68;
+      if (near) armed = true;
 
-      // A snap is a fast thumb-to-middle closure. We do not require the tips
-      // to register as perfectly touching, because a 30 fps camera often lands
-      // on the blurred in-between frame. A rapid drop is enough.
-      if (
-        !state.wasPinched &&
-        wasOpen &&
-        (closingDrop > 0.12 || (ratio < 0.58 && closingDrop > 0.045))
-      ) {
+      if (collided) {
+        if (!state.wasPinched && now - this.lastHandSnapAt > 900) {
+          snapped = true;
+          this.lastHandSnapAt = now;
+        }
         state.wasPinched = true;
         state.contactAt = now;
+        state.minRatio = Math.min(state.minRatio, ratio);
+      } else if (ratio > 0.56) {
+        // Release cleanly so a second snap/join can re-arm immediately.
+        state.wasPinched = false;
         state.minRatio = ratio;
-        if (now - this.lastHandSnapAt > 1000) {
-          snapped = true;
-          this.lastHandSnapAt = now;
-        }
       }
 
-      if (ratio < 0.88) armed = true;
-
-      if (state.wasPinched) {
-        state.minRatio = Math.min(state.minRatio, ratio);
-        // Classic snap follow-through: the fingers pop back open immediately.
-        if (
-          now - this.lastHandSnapAt > 1000 &&
-          now - state.contactAt < 650 &&
-          ratio > Math.max(0.66, state.minRatio + 0.2)
-        ) {
-          snapped = true;
-          this.lastHandSnapAt = now;
-          state.wasPinched = false;
-        } else if (now - state.contactAt > 700 || ratio > 0.9) {
-          state.wasPinched = false;
-          state.minRatio = ratio;
-        }
-      } else if (ratio > 0.6) {
-        state.minRatio = ratio;
+      if (ratio < bestRatio) {
+        bestRatio = ratio;
+        bestDebug = {
+          handDetected: true,
+          modelReady: Boolean(this.handVideo),
+          thumbTip: { x: hand[4].x * outW, y: hand[4].y * outH },
+          middleTip: { x: hand[12].x * outW, y: hand[12].y * outH },
+          middleJoint: { x: hand[11].x * outW, y: hand[11].y * outH },
+          ratio,
+          collided,
+        };
       }
 
       state.prevRatio = ratio;
@@ -423,7 +427,7 @@ export class DoomBodyTracker {
     }
 
     this.cachedHandArmed = armed;
-    return { snapped, armed };
+    return { snapped, armed, debug: bestDebug };
   }
 
   /** Draws a pure anatomical human body silhouette polygon (no circles/ellipses). */
@@ -768,6 +772,7 @@ export class DoomBodyTracker {
     targetWidth?: number,
     targetHeight?: number,
     enableHands = false,
+    handCanvas?: HTMLCanvasElement | null,
   ): BodyScanFrame {
     const outW = targetWidth ?? sourceCanvas.width;
     const outH = targetHeight ?? sourceCanvas.height;
@@ -793,25 +798,37 @@ export class DoomBodyTracker {
       rawFace = null;
     }
 
-    let handSnap = { snapped: false, armed: false };
+    let handSnap: { snapped: boolean; armed: boolean; debug: HandSnapDebug | null } = {
+      snapped: false,
+      armed: false,
+      debug: null,
+    };
     if (enableHands && this.handVideo) {
-      // Hand tracking at ~30fps is plenty for a snap and leaves GPU headroom
-      // for the pose + face + segmentation models on the same frame.
-      if (timestampMs - this.lastHandAt >= 33) {
+      // Use the high-res webcam frame when provided so small distant hands still
+      // yield sharp thumb-tip (4) & middle-finger (12/11) landmarks!
+      const handInput = handCanvas ?? mlInput;
+      if (timestampMs - this.lastHandAt >= 28) {
         this.lastHandAt = timestampMs;
         try {
-          const hres = this.handVideo.detectForVideo(mlInput, timestampMs);
-          const res = this.detectFingerSnap(hres.landmarks, timestampMs);
+          const hres = this.handVideo.detectForVideo(handInput, timestampMs);
+          const res = this.detectFingerSnap(hres.landmarks, timestampMs, outW, outH);
           this.cachedHandSnap = res.snapped;
           this.cachedHandArmed = res.armed;
+          this.cachedHandDebug = res.debug;
         } catch {
           this.cachedHandSnap = false;
           this.cachedHandArmed = false;
+          this.cachedHandDebug = null;
         }
       }
-      handSnap = { snapped: this.cachedHandSnap, armed: this.cachedHandArmed };
-      // Consume the trigger so one physical snap never fires twice.
+      handSnap = {
+        snapped: this.cachedHandSnap,
+        armed: this.cachedHandArmed,
+        debug: this.cachedHandDebug,
+      };
       if (handSnap.snapped) this.cachedHandSnap = false;
+    } else {
+      this.cachedHandDebug = null;
     }
 
     let conf: Float32Array | null = null;
@@ -896,6 +913,8 @@ export class DoomBodyTracker {
       confidence,
       handSnapDetected: handSnap.snapped,
       handPinchArmed: handSnap.armed,
+      handSnapDebug: handSnap.debug,
+      handModelReady: Boolean(this.handVideo),
       facingAway: this.facingAway,
       facingView: this.facingView,
       maskCanvas: this.maskCanvas!,

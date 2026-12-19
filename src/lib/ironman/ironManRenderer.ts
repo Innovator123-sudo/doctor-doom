@@ -627,27 +627,56 @@ export class IronManOverlayRenderer {
     }
     ctx.restore();
 
+    // Live webcam hand-snap model overlay: thumb tip (4) <-> middle fingertip (12) collision line!
+    if (scan.handSnapDebug?.handDetected) {
+      const { thumbTip, middleTip, collided, ratio } = scan.handSnapDebug;
+      const stroke = collided ? '#8dffb8' : ratio <= 0.68 ? '#ffd88a' : '#8ceaff';
+      ctx.save();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = collided ? 3 : 2;
+      ctx.beginPath();
+      ctx.moveTo(thumbTip.x, thumbTip.y);
+      ctx.lineTo(middleTip.x, middleTip.y);
+      ctx.stroke();
+      [thumbTip, middleTip].forEach((pt) => {
+        drawDiamond(ctx, pt.x, pt.y, collided ? 9 : 6.5);
+        ctx.fillStyle = stroke;
+        ctx.fill();
+        drawDiamond(ctx, pt.x, pt.y, collided ? 14 : 10.5);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
     // Compact angular telemetry readout
     const panelX = 20;
-    const panelW = 296;
+    const panelW = 308;
     const panelH = 104;
     const panelY = Math.max(82, h - panelH - 22);
     ctx.save();
     ctx.fillStyle = 'rgba(4, 12, 18, 0.82)';
     ctx.fillRect(panelX, panelY, panelW, panelH);
-    ctx.strokeStyle = 'rgba(255, 210, 120, 0.44)';
+    ctx.strokeStyle = scan.handSnapDebug?.collided
+      ? 'rgba(141, 255, 184, 0.85)'
+      : 'rgba(255, 210, 120, 0.44)';
     ctx.lineWidth = 1.2;
     ctx.strokeRect(panelX, panelY, panelW, panelH);
+
+    const handText = !scan.handModelReady
+      ? 'SNAP MODEL · LOADING'
+      : scan.handSnapDebug?.collided
+        ? 'THUMB + MIDDLE · COLLIDED!'
+        : scan.handSnapDebug?.handDetected
+          ? `HAND LOCKED · DIST ${scan.handSnapDebug.ratio.toFixed(2)}`
+          : 'SHOW HAND · JOIN THUMB + MIDDLE';
 
     ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillStyle = '#ffdc8e';
     ctx.fillText('MARK LXXXV · ANATOMICAL ARMOR', panelX + 12, panelY + 20);
-    ctx.fillStyle = scan.handPinchArmed ? '#8dffc4' : '#8ceaff';
-    ctx.fillText(
-      scan.handPinchArmed ? 'SNAP ARMED · FLICK FINGERS' : 'SNAP FINGERS TO TRANSFORM',
-      panelX + 12,
-      panelY + 38,
-    );
+    ctx.fillStyle = scan.handSnapDebug?.collided ? '#8dffb8' : scan.handPinchArmed ? '#ffd88a' : '#8ceaff';
+    ctx.fillText(handText, panelX + 12, panelY + 38);
     ctx.fillStyle = '#e9fbff';
     ctx.fillText(
       `LOCK ${(scan.confidence * 100).toFixed(0)}% · ${measurements.estimatedHeightCm} cm · ${scan.facingView.toUpperCase()}`,
@@ -657,10 +686,13 @@ export class IronManOverlayRenderer {
     ctx.fillStyle = 'rgba(140, 234, 255, 0.72)';
     ctx.fillText(`BODY FIT ${measurements.shoulderSpanPx}px`, panelX + 12, panelY + 76);
 
+    const progress = scan.handSnapDebug?.handDetected
+      ? clamp((0.95 - scan.handSnapDebug.ratio) / 0.56, 0.08, 1)
+      : 0.14;
     ctx.fillStyle = 'rgba(90, 220, 255, 0.18)';
     ctx.fillRect(panelX + 12, panelY + 88, panelW - 24, 3);
-    ctx.fillStyle = scan.handPinchArmed ? '#8dffc4' : '#ffd88a';
-    ctx.fillRect(panelX + 12, panelY + 88, (panelW - 24) * (scan.handPinchArmed ? 1 : 0.36), 3);
+    ctx.fillStyle = scan.handSnapDebug?.collided ? '#8dffb8' : scan.handPinchArmed ? '#ffd88a' : '#8ceaff';
+    ctx.fillRect(panelX + 12, panelY + 88, (panelW - 24) * progress, 3);
     ctx.restore();
   }
 

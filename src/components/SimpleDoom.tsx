@@ -347,7 +347,9 @@ export function SimpleDoom() {
               lastMlAtRef.current = now;
               const monoTs = Math.max(prevTsRef.current + 1, Math.round(now));
               prevTsRef.current = monoTs;
-              scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT, true);
+              // Pass full 1280×720 `work` canvas to HandLandmarker so small/distant hands
+              // yield sharp thumb-tip (4) & middle-finger (12/11) collision detection!
+              scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT, true, work);
             }
 
             const scan = scanRef.current;
@@ -408,8 +410,9 @@ export function SimpleDoom() {
               if (hasFrame) dCtx.drawImage(work, 0, 0);
             }
 
-            // Detect finger snap via HandLandmarker OR microphone percussive snap (armed after 650ms)
-            let snapTriggered = Boolean(elapsed > 650 && scan?.handSnapDetected);
+            // Primary trigger: webcam HandLandmarker thumb + middle-finger collision!
+            // Starts right after 400ms so camera warm-up never misfires.
+            let snapTriggered = Boolean(elapsed > 400 && scan?.handSnapDetected);
             const mic = snapMicRef.current;
             if (!snapTriggered && mic && elapsed > 650) {
               mic.analyser.getByteFrequencyData(mic.bins);
@@ -429,13 +432,11 @@ export function SimpleDoom() {
               const highMean = highN ? highSum / highN : 0;
               const highTransient = highMean - mic.prevHigh;
               mic.prevHigh = mic.prevHigh * 0.55 + highMean * 0.45;
-              // Finger snaps are broadband high-frequency transients. Comparing
-              // against both the slow room floor and the previous frame catches
-              // quiet and noisy rooms without firing on steady speech/music.
+              // Strict backup acoustic snap check so ambient noise never hijacks webcam hand-collision mode
               if (
-                highTransient > 0.042 &&
-                highMean > Math.max(0.062, mic.avgHigh * 1.72) &&
-                highMean > lowMean * 0.96
+                highTransient > 0.085 &&
+                highMean > Math.max(0.11, mic.avgHigh * 2.2) &&
+                highMean > lowMean * 1.15
               ) {
                 snapTriggered = true;
               } else {
@@ -837,10 +838,10 @@ export function SimpleDoom() {
     stage === 'done';
 
   const scanningStatus = !scannerReady
-    ? 'Loading body scanner…'
+    ? 'Loading body & hand snap model…'
     : !bodyLocked
       ? 'Step into frame · armor auto-fits to your body'
-      : 'Armor locked · snap your fingers to transform';
+      : 'Join thumb + middle finger to snap & transform';
 
   return (
     <main
@@ -902,7 +903,7 @@ export function SimpleDoom() {
                   </p>
                   <p className="doom__scan-caption">
                     {bodyLocked
-                      ? 'SNAP FINGERS (THUMB + MIDDLE) TO TRIGGER CINEMATIC'
+                      ? 'TOUCH / JOIN THUMB + MIDDLE FINGER TO TRIGGER'
                       : 'STAY STILL · ARMOR IS FORMING'}
                   </p>
                 </>

@@ -280,23 +280,52 @@ export class DoomOverlayRenderer {
       },
     );
 
+    // Live webcam hand-snap model overlay: thumb tip (4) <-> middle fingertip (12) collision line!
+    if (scan.handSnapDebug?.handDetected) {
+      const { thumbTip, middleTip, collided, ratio } = scan.handSnapDebug;
+      const stroke = collided ? '#8dffb8' : ratio <= 0.68 ? '#e8c77b' : '#45ff96';
+      ctx.save();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = collided ? 3 : 2;
+      ctx.beginPath();
+      ctx.moveTo(thumbTip.x, thumbTip.y);
+      ctx.lineTo(middleTip.x, middleTip.y);
+      ctx.stroke();
+      [thumbTip, middleTip].forEach((pt) => {
+        drawDiamond(ctx, pt.x, pt.y, collided ? 8.5 : 6);
+        ctx.fillStyle = stroke;
+        ctx.fill();
+        drawDiamond(ctx, pt.x, pt.y, collided ? 13 : 10);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
     // Latverian visor telemetry readout (bottom-left of 16:9 frame, clear of top & center HUD buttons)
     const panelX = 20;
     const panelY = Math.max(82, h - 116);
     ctx.fillStyle = 'rgba(2, 16, 9, 0.80)';
     ctx.beginPath();
-    ctx.roundRect(panelX, panelY, 248, 94, 8);
+    ctx.roundRect(panelX, panelY, 266, 94, 8);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(101, 255, 168, 0.44)';
+    ctx.strokeStyle = scan.handSnapDebug?.collided
+      ? 'rgba(141, 255, 184, 0.85)'
+      : 'rgba(101, 255, 168, 0.44)';
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
     ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillStyle = scan.handPinchArmed ? '#9effc8' : scan.personFound ? '#6dffae' : '#e8c77b';
+    ctx.fillStyle = scan.handSnapDebug?.collided ? '#9effc8' : scan.personFound ? '#6dffae' : '#e8c77b';
     ctx.fillText(
-      scan.handPinchArmed
-        ? 'SNAP ARMED · FLICK FINGERS!'
-        : `DOOM VISOR · ${scan.personFound ? 'BODY & FACE LOCKED' : 'CALIBRATING SUBJECT'}`,
+      !scan.handModelReady
+        ? 'SNAP MODEL · LOADING…'
+        : scan.handSnapDebug?.collided
+          ? 'THUMB + MIDDLE · COLLIDED!'
+          : scan.handSnapDebug?.handDetected
+            ? `HAND LIVE · DIST ${scan.handSnapDebug.ratio.toFixed(2)}`
+            : `DOOM VISOR · ${scan.personFound ? 'JOIN THUMB+MID' : 'CALIBRATING'}`,
       panelX + 12,
       panelY + 21,
     );
