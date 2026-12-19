@@ -8,6 +8,9 @@ import { clamp } from '@/lib/utils';
 
 export interface ForgedDoomCostume {
   cloakBack: HTMLCanvasElement;
+  /** Top slice of the cloak (mantle, clasps, chain) re-composited over the arms. */
+  cloakMantle: HTMLCanvasElement;
+  hoodBack: HTMLCanvasElement;
   tunicTorso: HTMLCanvasElement;
   shoulderCollar: HTMLCanvasElement;
   shoulderPauldron: HTMLCanvasElement;
@@ -167,46 +170,555 @@ function forgeCloakBack(): HTMLCanvasElement {
   const w = 540;
   const h = 660;
   const [c, ctx] = makeCanvas(w, h);
+  const cx = w * 0.5;
+
+  // Heavy floor-length cloak with a slightly scalloped hem.
+  const cloak = new Path2D(
+    `M84,10
+     C152,36 388,36 456,10
+     C486,74 500,160 506,262
+     C512,370 516,502 524,646
+     C486,630 450,640 410,628
+     C370,618 334,646 290,640
+     C250,634 218,616 178,632
+     C138,646 92,636 16,646
+     C24,502 28,370 34,262
+     C40,160 54,74 84,10 Z`,
+  );
 
   ctx.save();
-  ctx.shadowColor = 'rgba(1, 6, 3, 0.85)';
-  ctx.shadowBlur = 28;
+  ctx.shadowColor = 'rgba(1, 6, 3, 0.9)';
+  ctx.shadowBlur = 30;
   const base = ctx.createLinearGradient(0, 0, w, h);
-  base.addColorStop(0, '#1f4e33');
-  base.addColorStop(0.45, '#123320');
-  base.addColorStop(0.85, '#0a1f13');
-  base.addColorStop(1, '#05110a');
+  base.addColorStop(0, '#1d4a38');
+  base.addColorStop(0.24, '#143528');
+  base.addColorStop(0.55, '#0c241b');
+  base.addColorStop(0.82, '#06160f');
+  base.addColorStop(1, '#030b07');
   ctx.fillStyle = base;
-  ctx.beginPath();
-  ctx.moveTo(86, 12);
-  ctx.quadraticCurveTo(270, 38, 454, 12);
-  ctx.bezierCurveTo(494, 210, 518, 450, 524, 646);
-  ctx.quadraticCurveTo(270, 610, 16, 646);
-  ctx.bezierCurveTo(22, 450, 46, 210, 86, 12);
-  ctx.closePath();
-  ctx.fill();
+  ctx.fill(cloak);
   ctx.restore();
 
+  ctx.save();
+  ctx.clip(cloak);
+
+  // Broad key light from the upper left, deep right-hand falloff.
+  const key = ctx.createLinearGradient(60, 0, 500, 520);
+  key.addColorStop(0, 'rgba(198, 235, 206, 0.18)');
+  key.addColorStop(0.3, 'rgba(120, 180, 145, 0.06)');
+  key.addColorStop(0.62, 'rgba(0, 8, 4, 0.16)');
+  key.addColorStop(1, 'rgba(0, 4, 2, 0.62)');
+  ctx.fillStyle = key;
+  ctx.fillRect(0, 0, w, h);
+
+  // Broad volumetric light and shadow lobes give the wool weight.
+  const litLobe = ctx.createRadialGradient(196, 300, 20, 210, 360, 330);
+  litLobe.addColorStop(0, 'rgba(170, 220, 185, 0.16)');
+  litLobe.addColorStop(0.5, 'rgba(90, 160, 120, 0.05)');
+  litLobe.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = litLobe;
+  ctx.fillRect(0, 150, w, 510);
+
+  const sideShade = ctx.createLinearGradient(0, 0, w, 0);
+  sideShade.addColorStop(0, 'rgba(0, 5, 2, 0.34)');
+  sideShade.addColorStop(0.16, 'rgba(0, 5, 2, 0.04)');
+  sideShade.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
+  sideShade.addColorStop(0.84, 'rgba(0, 5, 2, 0.14)');
+  sideShade.addColorStop(1, 'rgba(0, 4, 2, 0.5)');
+  ctx.fillStyle = sideShade;
+  ctx.fillRect(0, 0, w, h);
+
+  // Irregular deep folds so the cloth never reads as repeating corduroy.
+  const foldDefs = [
+    { topX: 126, bottomX: 46, c1: 64, c2: 28, width: 21, start: 50, end: 644, dark: 0.52, warm: true },
+    { topX: 172, bottomX: 104, c1: 18, c2: 8, width: 12, start: 60, end: 640, dark: 0.34, warm: false },
+    { topX: 214, bottomX: 168, c1: -8, c2: -26, width: 16, start: 44, end: 648, dark: 0.42, warm: true },
+    { topX: 258, bottomX: 230, c1: 6, c2: 12, width: 10, start: 70, end: 636, dark: 0.3, warm: false },
+    { topX: 300, bottomX: 300, c1: 18, c2: -18, width: 18, start: 48, end: 650, dark: 0.44, warm: true },
+    { topX: 340, bottomX: 366, c1: -10, c2: 24, width: 11, start: 62, end: 642, dark: 0.3, warm: false },
+    { topX: 382, bottomX: 424, c1: 8, c2: -14, width: 15, start: 52, end: 646, dark: 0.4, warm: true },
+    { topX: 424, bottomX: 480, c1: 20, c2: 32, width: 20, start: 58, end: 650, dark: 0.48, warm: false },
+    { topX: 462, bottomX: 520, c1: -6, c2: 18, width: 12, start: 64, end: 640, dark: 0.34, warm: true },
+  ];
+
+  foldDefs.forEach((fold) => {
+    const dx = fold.bottomX - fold.topX;
+    const ctrl1X = fold.topX + dx * 0.3 + fold.c1;
+    const ctrl1Y = 200 + fold.start * 0.4;
+    const ctrl2X = fold.topX + dx * 0.7 + fold.c2;
+    const ctrl2Y = 420 + fold.start * 0.25;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = `rgba(1, 8, 4, ${fold.dark * 0.42})`;
+    ctx.lineWidth = fold.width + 16;
+    ctx.beginPath();
+    ctx.moveTo(fold.topX, fold.start);
+    ctx.bezierCurveTo(ctrl1X, ctrl1Y, ctrl2X, ctrl2Y, fold.bottomX, fold.end);
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(0, 5, 3, ${fold.dark})`;
+    ctx.lineWidth = fold.width;
+    ctx.beginPath();
+    ctx.moveTo(fold.topX + 3, fold.start + 4);
+    ctx.bezierCurveTo(ctrl1X + 3, ctrl1Y, ctrl2X + 3, ctrl2Y, fold.bottomX + 3, fold.end);
+    ctx.stroke();
+
+    ctx.strokeStyle = fold.warm ? 'rgba(158, 214, 176, 0.16)' : 'rgba(108, 168, 132, 0.1)';
+    ctx.lineWidth = Math.max(2, fold.width * 0.22);
+    ctx.beginPath();
+    ctx.moveTo(fold.topX - fold.width * 0.55, fold.start + 10);
+    ctx.bezierCurveTo(
+      ctrl1X - fold.width * 0.55,
+      ctrl1Y,
+      ctrl2X - fold.width * 0.55,
+      ctrl2Y,
+      fold.bottomX - fold.width * 0.55,
+      fold.end - 6,
+    );
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // A couple of diagonal creases in the lower third break the vertical flow.
+  [
+    { x0: 120, y0: 520, cx: 160, cy: 596, x1: 230, y1: 642, w: 12, a: 0.32 },
+    { x0: 424, y0: 512, cx: 382, cy: 590, x1: 318, y1: 640, w: 10, a: 0.28 },
+  ].forEach((crease) => {
+    ctx.strokeStyle = `rgba(1, 8, 4, ${crease.a})`;
+    ctx.lineWidth = crease.w;
+    ctx.beginPath();
+    ctx.moveTo(crease.x0, crease.y0);
+    ctx.quadraticCurveTo(crease.cx, crease.cy, crease.x1, crease.y1);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(150, 208, 170, 0.1)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(crease.x0 - 5, crease.y0 - 6);
+    ctx.quadraticCurveTo(crease.cx - 5, crease.cy - 6, crease.x1 - 5, crease.y1 - 4);
+    ctx.stroke();
+  });
+
+  // Small tension creases near the shoulder yoke.
+  for (let i = 0; i < 7; i += 1) {
+    const sx = cx - 160 + i * 54;
+    ctx.strokeStyle = 'rgba(2, 10, 6, 0.4)';
+    ctx.lineWidth = 3 + (i % 2) * 2;
+    ctx.beginPath();
+    ctx.moveTo(sx, 170);
+    ctx.quadraticCurveTo(sx + 22, 214, sx + 8, 268);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(140, 200, 160, 0.09)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(sx - 4, 172);
+    ctx.quadraticCurveTo(sx + 16, 214, sx + 2, 264);
+    ctx.stroke();
+  }
+
+  // Shoulder mantle / capelet with a heavy folded edge.
+  const mantle = new Path2D(
+    `M68,26
+     C132,68 408,68 472,26
+     C490,84 494,134 492,180
+     C404,212 136,212 48,180
+     C46,134 50,84 68,26 Z`,
+  );
+  const mantleFill = ctx.createLinearGradient(0, 20, 0, 200);
+  mantleFill.addColorStop(0, 'rgba(61, 112, 82, 0.92)');
+  mantleFill.addColorStop(0.42, 'rgba(30, 72, 48, 0.95)');
+  mantleFill.addColorStop(0.8, 'rgba(15, 42, 27, 0.97)');
+  mantleFill.addColorStop(1, 'rgba(5, 18, 11, 0.99)');
+  ctx.fillStyle = mantleFill;
+  ctx.fill(mantle);
+
+  for (let i = 0; i < 8; i += 1) {
+    const fx = 92 + i * 51;
+    ctx.strokeStyle = 'rgba(2, 9, 5, 0.46)';
+    ctx.lineWidth = 5 + (i % 2) * 3;
+    ctx.beginPath();
+    ctx.moveTo(fx, 56);
+    ctx.quadraticCurveTo(fx + 12, 126, fx - 6, 196);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(158, 214, 178, 0.1)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(fx - 5, 58);
+    ctx.quadraticCurveTo(fx + 6, 126, fx - 12, 194);
+    ctx.stroke();
+  }
+
+  // Mantle hem shadow + stitched edge.
+  ctx.strokeStyle = 'rgba(1, 7, 4, 0.68)';
+  ctx.lineWidth = 9;
+  ctx.beginPath();
+  ctx.moveTo(54, 186);
+  ctx.bezierCurveTo(140, 214, 400, 214, 486, 186);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(190, 160, 92, 0.3)';
+  ctx.lineWidth = 1.4;
+  ctx.setLineDash([6, 7]);
+  ctx.beginPath();
+  ctx.moveTo(56, 182);
+  ctx.bezierCurveTo(140, 210, 400, 210, 484, 182);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Gathering shadow beneath the mantle.
+  const gather = ctx.createLinearGradient(0, 190, 0, 300);
+  gather.addColorStop(0, 'rgba(0, 5, 3, 0.55)');
+  gather.addColorStop(0.55, 'rgba(0, 4, 2, 0.18)');
+  gather.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = gather;
+  ctx.fillRect(0, 190, w, 110);
+
+  // Antique gold cloak clasps with a slack chain across the upper back.
+  [cx - 172, cx + 172].forEach((bx) => {
+    const clasp = ctx.createRadialGradient(bx - 5, 132, 1, bx, 138, 20);
+    clasp.addColorStop(0, '#fff0b4');
+    clasp.addColorStop(0.32, '#d1a54b');
+    clasp.addColorStop(0.72, '#75500f');
+    clasp.addColorStop(1, '#2b1a03');
+    ctx.fillStyle = clasp;
+    ctx.beginPath();
+    ctx.arc(bx, 138, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#18241b';
+    ctx.beginPath();
+    ctx.arc(bx, 138, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 240, 190, 0.5)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(bx, 138, 12, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+  ctx.strokeStyle = 'rgba(208, 170, 86, 0.5)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx - 158, 140);
+  ctx.quadraticCurveTo(cx, 166, cx + 158, 140);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(50, 32, 4, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cx - 158, 142);
+  ctx.quadraticCurveTo(cx, 168, cx + 158, 142);
+  ctx.stroke();
+
+  // Embroidered hem band with a subtle repeating motif.
+  const hemY = 604;
+  const hem = ctx.createLinearGradient(0, hemY - 30, 0, 650);
+  hem.addColorStop(0, 'rgba(2, 10, 6, 0)');
+  hem.addColorStop(0.5, 'rgba(2, 9, 5, 0.4)');
+  hem.addColorStop(1, 'rgba(0, 3, 2, 0.78)');
+  ctx.fillStyle = hem;
+  ctx.fillRect(0, hemY - 30, w, 80);
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(197, 163, 88, 0.34)';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  for (let i = 0; i < 16; i += 1) {
+    const dx = 40 + i * 30;
+    const dy = 610 + Math.sin(i * 0.9) * 5;
+    if (i === 0) ctx.moveTo(dx, dy);
+    else ctx.lineTo(dx, dy);
+  }
+  ctx.stroke();
+  for (let i = 0; i < 15; i += 1) {
+    const dx = 55 + i * 30;
+    const dy = 626 + Math.sin(i * 1.1) * 4;
+    ctx.beginPath();
+    ctx.moveTo(dx - 4, dy);
+    ctx.lineTo(dx, dy + 5);
+    ctx.lineTo(dx + 4, dy);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Latverian royal sigil embroidered across the upper back: gold ring, crossed
+  // lightning chevrons and a dark emerald core, stitched with worn thread.
+  const sigY = 300;
+  const sigR = 62;
+  ctx.save();
+  ctx.translate(cx, sigY);
+  ctx.globalAlpha = 0.88;
+  const sigRing = ctx.createLinearGradient(-sigR, -sigR, sigR, sigR);
+  sigRing.addColorStop(0, '#e8cf8b');
+  sigRing.addColorStop(0.4, '#a8813a');
+  sigRing.addColorStop(0.75, '#6b4c16');
+  sigRing.addColorStop(1, '#c9a458');
+  ctx.strokeStyle = sigRing;
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.arc(0, 0, sigR, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(30, 20, 4, 0.6)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, sigR - 5, 0, Math.PI * 2);
+  ctx.stroke();
+  // Crossed chevrons.
+  [-1, 1].forEach((s) => {
+    ctx.strokeStyle = sigRing;
+    ctx.lineWidth = 9;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(s * 34, -34);
+    ctx.quadraticCurveTo(s * 6, 0, s * 34, 34);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(20, 12, 2, 0.55)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(s * 34, -34);
+    ctx.quadraticCurveTo(s * 6, 0, s * 34, 34);
+    ctx.stroke();
+  });
+  // Emerald core disc.
+  const core = ctx.createRadialGradient(-5, -6, 2, 0, 0, 22);
+  core.addColorStop(0, '#3f9e68');
+  core.addColorStop(0.6, '#14472b');
+  core.addColorStop(1, '#061c10');
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(0, 0, 21, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(220, 186, 106, 0.7)';
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+  ctx.restore();
+  // Stitch grain over the sigil so it reads as embroidery, not a sticker.
   ctx.save();
   ctx.globalCompositeOperation = 'source-atop';
-  [
-    { x: 64, w: 78, dark: 0.82 },
-    { x: 158, w: 52, dark: 0.52 },
-    { x: 270, w: 62, dark: 0.42 },
-    { x: 382, w: 54, dark: 0.56 },
-    { x: 472, w: 80, dark: 0.84 },
-  ].forEach((fold) => {
-    const g = ctx.createLinearGradient(fold.x - fold.w, 0, fold.x + fold.w, 0);
-    g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(0.48, `rgba(2, 9, 5, ${fold.dark})`);
-    g.addColorStop(0.64, 'rgba(110, 185, 140, 0.08)');
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(fold.x - fold.w, 0, fold.w * 2, h);
-  });
+  ctx.strokeStyle = 'rgba(1, 8, 4, 0.22)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 26; i += 1) {
+    const yy = sigY - sigR + i * 5;
+    ctx.beginPath();
+    ctx.moveTo(cx - sigR, yy);
+    ctx.lineTo(cx + sigR, yy);
+    ctx.stroke();
+  }
   ctx.restore();
 
-  addHeavyWoolTexture(ctx, w, h, 17, 0.14);
+  // Left rim light, right cool edge and a deep floor shadow.
+  ctx.strokeStyle = 'rgba(230, 245, 225, 0.2)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(70, 34);
+  ctx.bezierCurveTo(30, 180, 22, 400, 34, 616);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(100, 160, 130, 0.16)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(470, 34);
+  ctx.bezierCurveTo(506, 190, 510, 410, 500, 620);
+  ctx.stroke();
+
+  ctx.restore();
+
+  addHeavyWoolTexture(ctx, w, h, 17, 0.2);
+  return c;
+}
+
+/**
+ * Extracts the cloak's shoulder mantle (upper back, clasps and chain) with a
+ * soft lower fade. Re-drawing it after the arms makes the capelet sit on top
+ * of the shoulders instead of disappearing behind the sleeves.
+ */
+function forgeCloakMantle(cloak: HTMLCanvasElement): HTMLCanvasElement {
+  const cropH = 268;
+  const [c, ctx] = makeCanvas(cloak.width, cropH);
+  ctx.drawImage(cloak, 0, 0, cloak.width, cropH, 0, 0, cloak.width, cropH);
+
+  ctx.globalCompositeOperation = 'destination-in';
+  const fade = ctx.createLinearGradient(0, 176, 0, cropH);
+  fade.addColorStop(0, 'rgba(0, 0, 0, 1)');
+  fade.addColorStop(0.52, 'rgba(0, 0, 0, 0.94)');
+  fade.addColorStop(0.82, 'rgba(0, 0, 0, 0.42)');
+  fade.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = fade;
+  ctx.fillRect(0, 0, cloak.width, cropH);
+  ctx.globalCompositeOperation = 'source-over';
+  return c;
+}
+
+/** Rear view of the raised Latverian wool hood — no mask, just heavy folded fabric. */
+function forgeHoodBack(): HTMLCanvasElement {
+  const w = 460;
+  const h = 560;
+  const [c, ctx] = makeCanvas(w, h);
+  const cx = w * 0.5;
+
+  const hood = new Path2D(
+    `M${cx},8
+     C264,8 292,24 310,56
+     C332,94 344,148 346,206
+     C348,264 352,316 368,370
+     C384,424 374,472 344,506
+     C314,538 272,552 230,554
+     C188,552 146,538 116,506
+     C86,472 76,424 92,370
+     C108,316 112,264 114,206
+     C116,148 128,94 150,56
+     C168,24 196,8 ${cx},8 Z`,
+  );
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 5, 2, 0.85)';
+  ctx.shadowBlur = 22;
+  const grad = ctx.createLinearGradient(60, 0, 400, h);
+  grad.addColorStop(0, '#24523c');
+  grad.addColorStop(0.28, '#163a29');
+  grad.addColorStop(0.56, '#0e2a1b');
+  grad.addColorStop(0.8, '#081c11');
+  grad.addColorStop(1, '#030d07');
+  ctx.fillStyle = grad;
+  ctx.fill(hood);
+  ctx.restore();
+
+  ctx.save();
+  ctx.clip(hood);
+
+  // Soft key light from upper left; cool shadow on the right.
+  const key = ctx.createRadialGradient(150, 90, 10, 170, 190, 330);
+  key.addColorStop(0, 'rgba(190, 230, 200, 0.2)');
+  key.addColorStop(0.4, 'rgba(110, 175, 138, 0.05)');
+  key.addColorStop(0.75, 'rgba(0, 6, 3, 0.2)');
+  key.addColorStop(1, 'rgba(0, 4, 2, 0.66)');
+  ctx.fillStyle = key;
+  ctx.fillRect(0, 0, w, h);
+
+  // Central sewn ridge running from crown to cowl.
+  ctx.strokeStyle = 'rgba(1, 8, 4, 0.72)';
+  ctx.lineWidth = 11;
+  ctx.beginPath();
+  ctx.moveTo(cx, 18);
+  ctx.bezierCurveTo(cx + 6, 160, cx - 4, 340, cx + 2, 544);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(2, 10, 6, 0.5)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(cx + 2, 18);
+  ctx.bezierCurveTo(cx + 8, 160, cx - 2, 340, cx + 4, 544);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(166, 220, 184, 0.13)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx - 5, 26);
+  ctx.bezierCurveTo(cx + 1, 166, cx - 9, 340, cx - 3, 538);
+  ctx.stroke();
+
+  // Fan folds radiating from the crown.
+  [-1, 1].forEach((side) => {
+    for (let i = 0; i < 5; i += 1) {
+      const startX = cx + side * (8 + i * 7);
+      const startY = 44 + i * 12;
+      const controlX = cx + side * (58 + i * 28);
+      const controlY = 190 + i * 18;
+      const endX = cx + side * (72 + i * 36);
+      const endY = 520 + (i % 2) * 8;
+      const width = 7 + (i % 3) * 4;
+
+      ctx.strokeStyle = `rgba(1, 9, 5, ${0.28 + (i % 2) * 0.1})`;
+      ctx.lineWidth = width + 5;
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.bezierCurveTo(controlX, controlY, endX - side * 16, 400, endX, endY);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(0, 5, 3, 0.5)';
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(startX + side * 3, startY + 4);
+      ctx.bezierCurveTo(controlX + side * 3, controlY, endX - side * 13, 402, endX + side * 3, endY);
+      ctx.stroke();
+
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(150, 212, 174, 0.14)' : 'rgba(96, 160, 124, 0.1)';
+      ctx.lineWidth = Math.max(1.6, width * 0.24);
+      ctx.beginPath();
+      ctx.moveTo(startX - side * width * 0.5, startY + 10);
+      ctx.bezierCurveTo(
+        controlX - side * width * 0.5,
+        controlY,
+        endX - side * (16 + width * 0.5),
+        402,
+        endX - side * width * 0.5,
+        endY - 6,
+      );
+      ctx.stroke();
+    }
+  });
+
+  // Cowl folds gathering at the base of the hood.
+  [430, 466, 500].forEach((y, row) => {
+    ctx.strokeStyle = `rgba(1, 8, 4, ${0.4 + row * 0.08})`;
+    ctx.lineWidth = 12 - row * 2;
+    ctx.beginPath();
+    ctx.moveTo(72 + row * 10, y);
+    ctx.bezierCurveTo(150, y + 26, 310, y + 26, 388 - row * 10, y);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(150, 210, 170, 0.12)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(78 + row * 10, y - 8);
+    ctx.bezierCurveTo(154, y + 18, 306, y + 18, 382 - row * 10, y - 8);
+    ctx.stroke();
+  });
+
+  // Deep shadow where the cowl meets the shoulders.
+  const inner = ctx.createLinearGradient(0, 430, 0, 560);
+  inner.addColorStop(0, 'rgba(0, 5, 3, 0)');
+  inner.addColorStop(0.6, 'rgba(0, 5, 3, 0.5)');
+  inner.addColorStop(1, 'rgba(0, 2, 1, 0.92)');
+  ctx.fillStyle = inner;
+  ctx.fillRect(0, 420, w, 140);
+
+  // Side contour shadows and left rim light.
+  const left = ctx.createLinearGradient(70, 0, 210, 0);
+  left.addColorStop(0, 'rgba(0, 4, 2, 0.55)');
+  left.addColorStop(0.4, 'rgba(0, 4, 2, 0.12)');
+  left.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = left;
+  ctx.fillRect(60, 0, 160, h);
+  const right = ctx.createLinearGradient(250, 0, 400, 0);
+  right.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  right.addColorStop(0.55, 'rgba(0, 4, 2, 0.18)');
+  right.addColorStop(1, 'rgba(0, 3, 1, 0.6)');
+  ctx.fillStyle = right;
+  ctx.fillRect(250, 0, 160, h);
+
+  ctx.strokeStyle = 'rgba(226, 244, 226, 0.26)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(150, 42);
+  ctx.bezierCurveTo(106, 132, 96, 300, 112, 470);
+  ctx.stroke();
+
+  // Crown highlight.
+  const crown = ctx.createRadialGradient(196, 46, 2, 206, 74, 120);
+  crown.addColorStop(0, 'rgba(228, 246, 228, 0.26)');
+  crown.addColorStop(0.5, 'rgba(160, 214, 178, 0.08)');
+  crown.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = crown;
+  ctx.fillRect(80, 0, 300, 190);
+
+  // Stitched side seams.
+  ctx.strokeStyle = 'rgba(196, 162, 88, 0.16)';
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([5, 6]);
+  ctx.beginPath();
+  ctx.moveTo(118, 210);
+  ctx.bezierCurveTo(112, 330, 98, 430, 132, 512);
+  ctx.moveTo(342, 210);
+  ctx.bezierCurveTo(350, 330, 364, 430, 330, 512);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.restore();
+
+  addHeavyWoolTexture(ctx, w, h, 515, 0.22);
   return c;
 }
 
@@ -402,11 +914,11 @@ function forgeShoulderPauldron(): HTMLCanvasElement {
     const cx = w * 0.5;
     const hw = 74 * widthScale;
     const g = ctx.createLinearGradient(cx - hw, yOff + 10, cx + hw, yOff + 74);
-    g.addColorStop(0, '#323a3f');
-    g.addColorStop(0.28, '#8d99a1');
-    g.addColorStop(0.5, '#dde5ea');
-    g.addColorStop(0.76, '#657179');
-    g.addColorStop(1, '#262d31');
+    g.addColorStop(0, '#20262a');
+    g.addColorStop(0.28, '#5a646b');
+    g.addColorStop(0.5, '#aab6bd');
+    g.addColorStop(0.76, '#4a545a');
+    g.addColorStop(1, '#1a2023');
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.ellipse(cx, yOff + 48, hw, 34, 0, Math.PI * 0.95, Math.PI * 2.05);
@@ -414,9 +926,16 @@ function forgeShoulderPauldron(): HTMLCanvasElement {
     ctx.quadraticCurveTo(cx - hw * 0.7, yOff + 68, cx - hw, yOff + 48);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = 'rgba(20, 26, 30, 0.85)';
+    ctx.strokeStyle = 'rgba(16, 21, 24, 0.85)';
     ctx.lineWidth = 2.2;
     ctx.stroke();
+    // Gold beaded rim along each pauldron plate edge.
+    ctx.fillStyle = 'rgba(214, 176, 98, 0.9)';
+    for (let a = Math.PI * 1.02; a <= Math.PI * 1.98; a += 0.16) {
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * hw * 0.96, yOff + 48 + Math.sin(a) * 32, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   ctx.restore();
 
@@ -439,14 +958,14 @@ function forgeArmPlate(isGauntlet: boolean): HTMLCanvasElement {
   ctx.roundRect(22, 10, 126, 268, 22);
   ctx.fill();
 
-  // Heavy weathered titanium armor cylinder
+  // Heavy weathered gunmetal titanium armor cylinder with gold-trimmed plate edges
   const metal = ctx.createLinearGradient(28, 0, 142, 0);
-  metal.addColorStop(0, '#2a3136');
-  metal.addColorStop(0.22, '#6f7b83');
-  metal.addColorStop(0.46, '#cfd9df');
-  metal.addColorStop(0.68, '#7e8a92');
-  metal.addColorStop(0.88, '#434c52');
-  metal.addColorStop(1, '#1f2529');
+  metal.addColorStop(0, '#1c2124');
+  metal.addColorStop(0.22, '#4d565c');
+  metal.addColorStop(0.46, '#9aa7ae');
+  metal.addColorStop(0.68, '#525d64');
+  metal.addColorStop(0.88, '#2b3236');
+  metal.addColorStop(1, '#161a1d');
   ctx.fillStyle = metal;
 
   ctx.beginPath();
@@ -471,14 +990,27 @@ function forgeArmPlate(isGauntlet: boolean): HTMLCanvasElement {
   const bands = isGauntlet ? [64, 118, 170, 212] : [76, 142, 206];
   bands.forEach((by) => {
     const shadeGrad = ctx.createLinearGradient(0, by - 4, 0, by + 10);
-    shadeGrad.addColorStop(0, 'rgba(14, 18, 21, 0.78)');
-    shadeGrad.addColorStop(0.55, 'rgba(240, 246, 250, 0.25)');
+    shadeGrad.addColorStop(0, 'rgba(10, 13, 15, 0.8)');
+    shadeGrad.addColorStop(0.55, 'rgba(226, 234, 240, 0.24)');
     shadeGrad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = shadeGrad;
     ctx.fillRect(32, by - 4, 106, 14);
+    // Gold riveted trim line under each cuff seam.
+    ctx.fillStyle = 'rgba(212, 172, 92, 0.85)';
+    for (let rx = 40; rx <= 130; rx += 18) {
+      ctx.beginPath();
+      ctx.arc(rx, by + 9, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(60, 40, 8, 0.5)';
+    for (let rx = 40; rx <= 130; rx += 18) {
+      ctx.beginPath();
+      ctx.arc(rx, by + 10, 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
   });
 
-  ctx.fillStyle = '#363f44';
+  ctx.fillStyle = '#2e363b';
   [44, 92, 146, 192].forEach((ry) => {
     ctx.beginPath();
     ctx.arc(44, ry, 2.8, 0, Math.PI * 2);
@@ -499,11 +1031,11 @@ function forgeLegGreave(): HTMLCanvasElement {
   ctx.shadowColor = 'rgba(0,0,0,0.72)';
   ctx.shadowBlur = 12;
   const metal = ctx.createLinearGradient(25, 0, 145, 0);
-  metal.addColorStop(0, '#2a3136');
-  metal.addColorStop(0.24, '#6f7b83');
-  metal.addColorStop(0.46, '#ced8de');
-  metal.addColorStop(0.7, '#7d8991');
-  metal.addColorStop(1, '#20262a');
+  metal.addColorStop(0, '#1c2124');
+  metal.addColorStop(0.24, '#4d565c');
+  metal.addColorStop(0.46, '#9ba8af');
+  metal.addColorStop(0.7, '#515c63');
+  metal.addColorStop(1, '#15191c');
   ctx.fillStyle = metal;
   ctx.beginPath();
   ctx.moveTo(28, 20);
@@ -517,10 +1049,23 @@ function forgeLegGreave(): HTMLCanvasElement {
   ctx.restore();
 
   [72, 134, 196, 234].forEach((by) => {
-    ctx.fillStyle = 'rgba(14, 20, 24, 0.72)';
+    ctx.fillStyle = 'rgba(10, 14, 17, 0.74)';
     ctx.fillRect(30, by, 110, 5);
-    ctx.fillStyle = 'rgba(244, 250, 255, 0.28)';
+    ctx.fillStyle = 'rgba(230, 238, 244, 0.26)';
     ctx.fillRect(34, by + 5, 102, 2);
+    // Gold riveted trim under each shin seam.
+    ctx.fillStyle = 'rgba(212, 172, 92, 0.85)';
+    for (let rx = 40; rx <= 128; rx += 18) {
+      ctx.beginPath();
+      ctx.arc(rx, by + 10, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(60, 40, 8, 0.5)';
+    for (let rx = 40; rx <= 128; rx += 18) {
+      ctx.beginPath();
+      ctx.arc(rx, by + 11, 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
   });
 
   addBrushedSteelGrain(ctx, w, h, 211);
@@ -557,9 +1102,9 @@ export function forgeRealisticCosplayMask(options: {
   // 1. Heavy Draped Wool Hood extending down seamlessly around neck & shoulders
   ctx.save();
   const hoodGrad = ctx.createLinearGradient(cx - hw * 1.8, 12, cx + hw * 1.8, h - 10);
-  hoodGrad.addColorStop(0, lightX < 0 ? '#275b3d' : '#112e1d');
-  hoodGrad.addColorStop(0.45, '#173b26');
-  hoodGrad.addColorStop(1, lightX < 0 ? '#07170d' : '#214d33');
+  hoodGrad.addColorStop(0, lightX < 0 ? '#1f4d37' : '#0d2618');
+  hoodGrad.addColorStop(0.45, '#123020');
+  hoodGrad.addColorStop(1, lightX < 0 ? '#05120a' : '#1a4229');
   ctx.fillStyle = hoodGrad;
   ctx.beginPath();
   ctx.moveTo(cx + yaw * 14, 10);
@@ -767,9 +1312,21 @@ export function forgeRealisticCosplayMask(options: {
       const rShift = warmth * 26;
       const bShift = -warmth * 22 + 8;
 
+      // Gold crown/brow crest trim: warm brass tint where the sculpted brow ridge peaks.
+      const vN = (y - ey) / hh;
+      const uN = (x - cx) / hw;
+      const browBand = Math.abs(vN - (-0.14 - 0.08 * Math.abs(uN)));
+      const goldTrim = browBand < 0.05 && Math.abs(uN) < 0.8 ? clamp(1 - browBand / 0.05, 0, 1) : 0;
+
       let r = clamp(metallicLum + rShift, 12, 248);
       let g = clamp(metallicLum + 3, 14, 248);
       let b = clamp(metallicLum + bShift, 16, 250);
+      if (goldTrim > 0) {
+        const goldLum = clamp(metallicLum * 0.92 + 26, 0, 250);
+        r = clamp(r * (1 - goldTrim) + goldLum * 1.06 * goldTrim, 12, 250);
+        g = clamp(g * (1 - goldTrim) + goldLum * 0.82 * goldTrim, 12, 250);
+        b = clamp(b * (1 - goldTrim) + goldLum * 0.4 * goldTrim, 10, 240);
+      }
 
       // Darken inside mouth slots
       if (mouthSlotBuf[idx] > 0) {
@@ -824,9 +1381,13 @@ export function forgeRealisticCosplayMask(options: {
 
 export interface RealCosplayAssets {
   torsoCape: HTMLImageElement;
+  torsoBack: HTMLImageElement;
+  torsoSide: HTMLImageElement;
   armUpper: HTMLImageElement;
   armForearm: HTMLImageElement;
   hoodMask: HTMLImageElement;
+  hoodMaskSide: HTMLImageElement;
+  hoodBack: HTMLImageElement;
   shinBoot: HTMLImageElement;
   legUpper: HTMLImageElement;
   legLower: HTMLImageElement;
@@ -854,18 +1415,50 @@ export function loadRealCosplayAssets(): Promise<RealCosplayAssets> {
 
   realAssetsPromise = Promise.all([
     loadImageElement('/doom/torso-cape.png'),
+    loadImageElement('/doom/torso-back.png'),
+    loadImageElement('/doom/torso-side.png'),
     loadImageElement('/doom/arm-upper.png'),
     loadImageElement('/doom/arm-forearm.png'),
     loadImageElement('/doom/hood-mask.png'),
+    loadImageElement('/doom/hood-mask-side.png'),
+    loadImageElement('/doom/hood-back.png'),
     loadImageElement('/doom/shin-boot.png'),
     loadImageElement('/doom/leg-upper.png'),
     loadImageElement('/doom/leg-lower.png'),
     loadImageElement('/doom/neck-cowl.png'),
   ])
-    .then(([torsoCape, armUpper, armForearm, hoodMask, shinBoot, legUpper, legLower, neckCowl]) => {
-      cachedRealAssets = { torsoCape, armUpper, armForearm, hoodMask, shinBoot, legUpper, legLower, neckCowl };
-      return cachedRealAssets;
-    })
+    .then(
+      ([
+        torsoCape,
+        torsoBack,
+        torsoSide,
+        armUpper,
+        armForearm,
+        hoodMask,
+        hoodMaskSide,
+        hoodBack,
+        shinBoot,
+        legUpper,
+        legLower,
+        neckCowl,
+      ]) => {
+        cachedRealAssets = {
+          torsoCape,
+          torsoBack,
+          torsoSide,
+          armUpper,
+          armForearm,
+          hoodMask,
+          hoodMaskSide,
+          hoodBack,
+          shinBoot,
+          legUpper,
+          legLower,
+          neckCowl,
+        };
+        return cachedRealAssets;
+      },
+    )
     .catch((err) => {
       realAssetsPromise = null;
       throw err;
@@ -884,6 +1477,8 @@ export function forgeDoctorDoomCostume(): ForgedDoomCostume {
   if (cachedCostume) return cachedCostume;
   cachedCostume = {
     cloakBack: forgeCloakBack(),
+    cloakMantle: forgeCloakBack(),
+    hoodBack: forgeHoodBack(),
     tunicTorso: forgeTunicTorso(),
     shoulderCollar: forgeShoulderCollar(),
     shoulderPauldron: forgeShoulderPauldron(),

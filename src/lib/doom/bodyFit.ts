@@ -1,5 +1,7 @@
 import { clamp } from '@/lib/utils';
 
+export type FacingView = 'front' | 'left' | 'right' | 'back';
+
 export interface PoseLandmark {
   x: number;
   y: number;
@@ -58,6 +60,7 @@ export interface DoomBodyFit {
   faceH: number;
   faceYaw: number;
   facePitch: number;
+  bodyYaw: number;
   headRoll: number;
   armLeft: { shoulder: Pt; elbow: Pt; wrist: Pt };
   armRight: { shoulder: Pt; elbow: Pt; wrist: Pt };
@@ -372,6 +375,20 @@ export function extractDoomBodyFit(
   const legLeft = swapShoulders ? pairLeg(hL, k26, a28, -1) : pairLeg(hL, k25, a27, -1);
   const legRight = swapShoulders ? pairLeg(hR, k25, a27, 1) : pairLeg(hR, k26, a28, 1);
 
+  const shoulderZDelta =
+    landmarks &&
+    typeof landmarks[11]?.z === 'number' &&
+    typeof landmarks[12]?.z === 'number'
+      ? (swapShoulders ? landmarks[11].z! - landmarks[12].z! : landmarks[12].z! - landmarks[11].z!)
+      : 0;
+  const bodyYaw = clamp(
+    hasFaceMesh || hasEyes
+      ? faceYaw * 0.78 + clamp(shoulderZDelta * 1.4, -0.5, 0.5) * 0.22
+      : clamp(shoulderZDelta * 2.1, -0.95, 0.95),
+    -1,
+    1,
+  );
+
   return {
     width,
     height,
@@ -397,6 +414,7 @@ export function extractDoomBodyFit(
     faceH,
     faceYaw,
     facePitch,
+    bodyYaw,
     headRoll,
     armLeft,
     armRight,

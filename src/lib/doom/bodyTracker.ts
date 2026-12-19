@@ -2,6 +2,7 @@ import {
   extractDoomBodyFit,
   type BodyClothMeasurements,
   type DoomBodyFit,
+  type FacingView,
   type PoseLandmark,
 } from '@/lib/doom/bodyFit';
 import { clamp } from '@/lib/utils';
@@ -49,6 +50,10 @@ export interface BodyScanFrame {
   confidence: number;
   handSnapDetected: boolean;
   handPinchArmed: boolean;
+  /** Stable hysteresis flag: true once the wearer has turned their back to the camera. */
+  facingAway: boolean;
+  /** Multi-angle orientation view for seamless 360-degree armor switching. */
+  facingView: FacingView;
   maskCanvas: HTMLCanvasElement;
   contourCanvas: HTMLCanvasElement;
 }
@@ -76,10 +81,25 @@ export class DoomBodyTracker {
   private lastMaskTime = 0;
   private lastQuickLuma = 0.45;
   private lastValidBounds: { x: number; y: number; w: number; h: number } | null = null;
-  private pinchArmedAt = 0;
-  private pinchMinRatio = 1;
-  private prevPinchRatio = 1;
+  private handStates = new Map<
+    number,
+    {
+      minRatio: number;
+      prevRatio: number;
+      maxRatio: number;
+      contactAt: number;
+      lastSeenAt: number;
+      wasPinched: boolean;
+    }
+  >();
   private lastHandSnapAt = 0;
+  private lastHandAt = 0;
+  private cachedHandSnap = false;
+  private cachedHandArmed = false;
+  private lastFaceSeenAt = 0;
+  private faceEverSeen = false;
+  private facingAway = false;
+  private facingView: FacingView = 'front';
 
   private mlBoostCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private maskSmall = typeof document !== 'undefined' ? document.createElement('canvas') : null;
@@ -213,9 +233,15 @@ export class DoomBodyTracker {
     this.lastPoseAt = 0;
     this.lastFaceAt = 0;
     this.lastValidBounds = null;
-    this.pinchArmedAt = 0;
-    this.pinchMinRatio = 1;
-    this.prevPinchRatio = 1;
+    this.handStates.clear();
+    this.lastHandSnapAt = 0;
+    this.lastHandAt = 0;
+    this.cachedHandSnap = false;
+    this.cachedHandArmed = false;
+    this.lastFaceSeenAt = 0;
+    this.faceEverSeen = false;
+    this.facingAway = false;
+    this.facingView = 'front';
   }
 
   private prepareMlInput(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement {
@@ -301,42 +327,146 @@ export class DoomBodyTracker {
     return this.faceSmoothed;
   }
 
+  /**
+   * Robust thumb-to-middle "finger snap" recogniser.
+   *
+   * MediaPipe gives us 21 points per hand. A real snap is a fast pinch between
+   * the thumb tip (4) and middle fingertip (12), usually followed by a rapid
+   * pop-open. We trigger on both the closure and the release, use palm-relative
+   * distances so it works at any camera distance, and debounce globally. This
+   * is far more forgiving than the old single-frame ratio gate.
+   */
   private detectFingerSnap(hands: PoseLandmark[][] | undefined, now: number): { snapped: boolean; armed: boolean } {
     if (!hands || hands.length === 0) {
-      if (now - this.pinchArmedAt > 360) this.pinchArmedAt = 0;
-      return { snapped: false, armed: this.pinchArmedAt > 0 };
-    }
-    let bestPinch = 2.0;
-    for (const hand of hands) {
-      if (hand.length < 13) continue;
-      const palm = Math.max(0.03, Math.hypot(hand[0].x - hand[9].x, hand[0].y - hand[9].y));
-      const dMid = Math.hypot(hand[4].x - hand[12].x, hand[4].y - hand[12].y) / palm;
-      const dIdx = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y) / palm;
-      const ratio = Math.min(dMid, dIdx);
-      if (ratio < bestPinch) bestPinch = ratio;
+      this.cachedHandArmed = false;
+      return { snapped: false, armed: false };
     }
 
     let snapped = false;
-    if (bestPinch < 0.45) {
-      this.pinchArmedAt = now;
-      this.pinchMinRatio = Math.min(this.pinchMinRatio, bestPinch);
-    } else if (
-      this.pinchArmedAt > 0 &&
-      now - this.pinchArmedAt < 380 &&
-      now - this.lastHandSnapAt > 1200 &&
-      bestPinch > 0.72 &&
-      (bestPinch - this.prevPinchRatio > 0.16 || bestPinch - this.pinchMinRatio > 0.30)
-    ) {
-      snapped = true;
-      this.lastHandSnapAt = now;
-      this.pinchArmedAt = 0;
-      this.pinchMinRatio = 1;
-    } else if (now - this.pinchArmedAt > 380) {
-      this.pinchArmedAt = 0;
-      this.pinchMinRatio = 1;
+    let armed = false;
+
+    for (let h = 0; h < hands.length; h += 1) {
+      const hand = hands[h];
+      if (!hand || hand.length < 21) continue;
+      // Palm-relative so the gesture works close to or far from the lens.
+      const palm = Math.max(0.016, Math.hypot(hand[0].x - hand[9].x, hand[0].y - hand[9].y));
+      const dMiddle = Math.hypot(hand[4].x - hand[12].x, hand[4].y - hand[12].y) / palm;
+      const dIndex = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y) / palm;
+      const ratio = Math.min(dMiddle, dIndex);
+
+      let state = this.handStates.get(h);
+      if (!state) {
+        state = {
+          minRatio: ratio,
+          prevRatio: ratio,
+          maxRatio: ratio,
+          contactAt: 0,
+          lastSeenAt: now,
+          wasPinched: false,
+        };
+      } else if (now - state.lastSeenAt > 650) {
+        // Hand left the frame for a while: restart its gesture state.
+        state.minRatio = ratio;
+        state.prevRatio = ratio;
+        state.maxRatio = ratio;
+        state.contactAt = 0;
+        state.wasPinched = false;
+      }
+      state.lastSeenAt = now;
+
+      // Recent maximum decays over roughly half a second so a quick pinch is
+      // measured against a genuinely open hand, not an old pose.
+      state.maxRatio = Math.max(ratio, state.maxRatio * 0.95);
+      const wasOpen = state.maxRatio > 0.68;
+      const closingDrop = state.prevRatio - ratio;
+
+      // A snap is a fast thumb-to-middle closure. We do not require the tips
+      // to register as perfectly touching, because a 30 fps camera often lands
+      // on the blurred in-between frame. A rapid drop is enough.
+      if (
+        !state.wasPinched &&
+        wasOpen &&
+        (closingDrop > 0.12 || (ratio < 0.58 && closingDrop > 0.045))
+      ) {
+        state.wasPinched = true;
+        state.contactAt = now;
+        state.minRatio = ratio;
+        if (now - this.lastHandSnapAt > 1000) {
+          snapped = true;
+          this.lastHandSnapAt = now;
+        }
+      }
+
+      if (ratio < 0.88) armed = true;
+
+      if (state.wasPinched) {
+        state.minRatio = Math.min(state.minRatio, ratio);
+        // Classic snap follow-through: the fingers pop back open immediately.
+        if (
+          now - this.lastHandSnapAt > 1000 &&
+          now - state.contactAt < 650 &&
+          ratio > Math.max(0.66, state.minRatio + 0.2)
+        ) {
+          snapped = true;
+          this.lastHandSnapAt = now;
+          state.wasPinched = false;
+        } else if (now - state.contactAt > 700 || ratio > 0.9) {
+          state.wasPinched = false;
+          state.minRatio = ratio;
+        }
+      } else if (ratio > 0.6) {
+        state.minRatio = ratio;
+      }
+
+      state.prevRatio = ratio;
+      this.handStates.set(h, state);
     }
-    this.prevPinchRatio = bestPinch;
-    return { snapped, armed: this.pinchArmedAt > 0 };
+
+    this.cachedHandArmed = armed;
+    return { snapped, armed };
+  }
+
+  /** Draws a pure anatomical human body silhouette polygon (no circles/ellipses). */
+  private drawBodySilhouetteMask(
+    maskCtx: CanvasRenderingContext2D,
+    bounds: { x: number; y: number; w: number; h: number },
+    maskW: number,
+    maskH: number,
+    width: number,
+    height: number,
+  ) {
+    const sx = maskW / Math.max(1, width);
+    const sy = maskH / Math.max(1, height);
+    const cx = (bounds.x + bounds.w * 0.5) * sx;
+    const top = bounds.y * sy;
+    const bh = bounds.h * sy;
+    const bw = bounds.w * sx;
+
+    const poly: Array<[number, number]> = [
+      [cx, top],
+      [cx + bw * 0.14, top + bh * 0.04],
+      [cx + bw * 0.17, top + bh * 0.14],
+      [cx + bw * 0.11, top + bh * 0.22],
+      [cx + bw * 0.16, top + bh * 0.27],
+      [cx + bw * 0.44, top + bh * 0.32],
+      [cx + bw * 0.48, top + bh * 0.50],
+      [cx + bw * 0.36, top + bh * 0.62],
+      [cx + bw * 0.40, top + bh * 0.96],
+      [cx - bw * 0.40, top + bh * 0.96],
+      [cx - bw * 0.36, top + bh * 0.62],
+      [cx - bw * 0.48, top + bh * 0.50],
+      [cx - bw * 0.44, top + bh * 0.32],
+      [cx - bw * 0.16, top + bh * 0.27],
+      [cx - bw * 0.11, top + bh * 0.22],
+      [cx - bw * 0.17, top + bh * 0.14],
+      [cx - bw * 0.14, top + bh * 0.04],
+    ];
+    maskCtx.clearRect(0, 0, maskW, maskH);
+    maskCtx.fillStyle = '#fff';
+    maskCtx.beginPath();
+    poly.forEach(([x, y], i) => (i === 0 ? maskCtx.moveTo(x, y) : maskCtx.lineTo(x, y)));
+    maskCtx.closePath();
+    maskCtx.fill();
   }
 
   private updateMasks(
@@ -378,19 +508,7 @@ export class DoomBodyTracker {
     if (!conf || mw <= 0 || mh <= 0) {
       // Keep last valid mask cleanly instead of wiping & blinking to a fallback ellipse!
       if (!this.lastValidBounds) {
-        maskCtx.clearRect(0, 0, maskW, maskH);
-        maskCtx.fillStyle = '#fff';
-        maskCtx.beginPath();
-        maskCtx.ellipse(
-          (safeDefaultBounds.x + safeDefaultBounds.w * 0.5) * (maskW / width),
-          (safeDefaultBounds.y + safeDefaultBounds.h * 0.52) * (maskH / height),
-          safeDefaultBounds.w * 0.48 * (maskW / width),
-          safeDefaultBounds.h * 0.48 * (maskH / height),
-          0,
-          0,
-          Math.PI * 2,
-        );
-        maskCtx.fill();
+        this.drawBodySilhouetteMask(maskCtx, safeDefaultBounds, maskW, maskH, width, height);
       }
       return { bounds: safeDefaultBounds, personCoverage: 0.36 };
     }
@@ -516,19 +634,7 @@ export class DoomBodyTracker {
         bounds = candidate;
         this.lastValidBounds = candidate;
       } else {
-        maskCtx.clearRect(0, 0, maskW, maskH);
-        maskCtx.fillStyle = '#fff';
-        maskCtx.beginPath();
-        maskCtx.ellipse(
-          (safeDefaultBounds.x + safeDefaultBounds.w * 0.5) * (maskW / width),
-          (safeDefaultBounds.y + safeDefaultBounds.h * 0.52) * (maskH / height),
-          safeDefaultBounds.w * 0.48 * (maskW / width),
-          safeDefaultBounds.h * 0.48 * (maskH / height),
-          0,
-          0,
-          Math.PI * 2,
-        );
-        maskCtx.fill();
+        this.drawBodySilhouetteMask(maskCtx, safeDefaultBounds, maskW, maskH, width, height);
       }
     }
 
@@ -689,12 +795,23 @@ export class DoomBodyTracker {
 
     let handSnap = { snapped: false, armed: false };
     if (enableHands && this.handVideo) {
-      try {
-        const hres = this.handVideo.detectForVideo(mlInput, timestampMs);
-        handSnap = this.detectFingerSnap(hres.landmarks, timestampMs);
-      } catch {
-        handSnap = { snapped: false, armed: false };
+      // Hand tracking at ~30fps is plenty for a snap and leaves GPU headroom
+      // for the pose + face + segmentation models on the same frame.
+      if (timestampMs - this.lastHandAt >= 33) {
+        this.lastHandAt = timestampMs;
+        try {
+          const hres = this.handVideo.detectForVideo(mlInput, timestampMs);
+          const res = this.detectFingerSnap(hres.landmarks, timestampMs);
+          this.cachedHandSnap = res.snapped;
+          this.cachedHandArmed = res.armed;
+        } catch {
+          this.cachedHandSnap = false;
+          this.cachedHandArmed = false;
+        }
       }
+      handSnap = { snapped: this.cachedHandSnap, armed: this.cachedHandArmed };
+      // Consume the trigger so one physical snap never fires twice.
+      if (handSnap.snapped) this.cachedHandSnap = false;
     }
 
     let conf: Float32Array | null = null;
@@ -721,6 +838,28 @@ export class DoomBodyTracker {
 
     const smoothedLandmarks = this.smoothLandmarks(rawLandmarks, timestampMs);
     const smoothedFace = this.smoothFaceLandmarks(rawFace, timestampMs);
+
+    // Front/back suit switching: once the face has been seen, losing it while
+    // the body is still tracked means the wearer has turned around. Hysteresis
+    // prevents flicker on a blink, look-down or raised hand. A pose-only back
+    // cue (nose occluded but both shoulders confidently tracked) also handles
+    // users who start the experience facing away from the camera.
+    const poseLooksBack =
+      Boolean(smoothedLandmarks) &&
+      (smoothedLandmarks![0]?.visibility ?? 0) < 0.34 &&
+      (smoothedLandmarks![11]?.visibility ?? 0) > 0.5 &&
+      (smoothedLandmarks![12]?.visibility ?? 0) > 0.5;
+
+    if (smoothedFace) {
+      this.faceEverSeen = true;
+      this.lastFaceSeenAt = timestampMs;
+      this.facingAway = false;
+    } else if (poseLooksBack && timestampMs - this.lastFaceSeenAt > 850) {
+      this.facingAway = true;
+    } else if (this.faceEverSeen && smoothedLandmarks && timestampMs - this.lastFaceSeenAt > 720) {
+      this.facingAway = true;
+    }
+
     const { bounds, personCoverage } = this.updateMasks(
       conf,
       mw,
@@ -730,6 +869,15 @@ export class DoomBodyTracker {
       smoothedLandmarks ?? smoothedFace,
     );
     const fit = extractDoomBodyFit(smoothedLandmarks, outW, outH, bounds, smoothedFace);
+    if (this.facingAway) {
+      this.facingView = 'back';
+    } else if (fit.bodyYaw < -0.34 || (this.facingView === 'left' && fit.bodyYaw < -0.22)) {
+      this.facingView = 'left';
+    } else if (fit.bodyYaw > 0.34 || (this.facingView === 'right' && fit.bodyYaw > 0.22)) {
+      this.facingView = 'right';
+    } else {
+      this.facingView = 'front';
+    }
     const measurements = this.measureBodyAndCloth(sourceCanvas, fit, outW, outH);
 
     const confidence = smoothedFace
@@ -748,6 +896,8 @@ export class DoomBodyTracker {
       confidence,
       handSnapDetected: handSnap.snapped,
       handPinchArmed: handSnap.armed,
+      facingAway: this.facingAway,
+      facingView: this.facingView,
       maskCanvas: this.maskCanvas!,
       contourCanvas: this.contourCanvas!,
     };

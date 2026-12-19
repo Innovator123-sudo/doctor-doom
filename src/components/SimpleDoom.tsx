@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Download, RotateCcw, X } from 'lucide-react';
+import { Camera, Download, RotateCcw, Sparkles, X } from 'lucide-react';
 import { DoomParticles } from '@/components/DoomParticles';
 import { DoomBodyTracker, type BodyScanFrame } from '@/lib/doom/bodyTracker';
 import {
@@ -12,6 +12,13 @@ import {
   type RealCosplayAssets,
 } from '@/lib/doom/costumeForger';
 import { DoomOverlayRenderer } from '@/lib/doom/overlayRenderer';
+import {
+  forgeIronManSuit,
+  getLoadedIronManAssets,
+  loadIronManAssets,
+  type IronManSuit,
+} from '@/lib/ironman/ironManCostume';
+import { IronManOverlayRenderer, SCAN_PASS_LABELS } from '@/lib/ironman/ironManRenderer';
 import { sound } from '@/lib/sound';
 import { clamp } from '@/lib/utils';
 
@@ -19,6 +26,8 @@ type Stage =
   | 'landing'
   | 'requesting'
   | 'scanning'
+  | 'designing'
+  | 'analyzing'
   | 'dimming'
   | 'thunder'
   | 'revealing'
@@ -29,6 +38,12 @@ const STAGE_WIDTH = 1280;
 const STAGE_HEIGHT = 720;
 const TRACK_WIDTH = 384;
 const TRACK_HEIGHT = 216;
+
+const SCAN_PASS_COUNT = SCAN_PASS_LABELS.length;
+const SCAN_PASS_MS = 950;
+const ANALYSIS_MS = SCAN_PASS_COUNT * SCAN_PASS_MS;
+// How long a person must stay detected before the suit auto-designs onto them.
+const PERSON_HOLD_MS = 550;
 
 const DIM_MS = 1650;
 const THUNDER_MS = 2350;
@@ -130,6 +145,8 @@ export function SimpleDoom() {
 
   const trackerRef = useRef<DoomBodyTracker | null>(null);
   const rendererRef = useRef<DoomOverlayRenderer | null>(null);
+  const ironRendererRef = useRef<IronManOverlayRenderer | null>(null);
+  const ironSuitRef = useRef<IronManSuit | null>(null);
   const costumeRef = useRef<ForgedDoomCostume | null>(null);
   const realAssetsRef = useRef<RealCosplayAssets | null>(null);
   const scanRef = useRef<BodyScanFrame | null>(null);
@@ -144,11 +161,14 @@ export function SimpleDoom() {
   const lastMlAtRef = useRef(0);
   const cueFlagsRef = useRef(new Set<string>());
   const handleSnapRef = useRef<(() => void) | null>(null);
+  const scanPassRef = useRef(0);
+  const designProgressRef = useRef(0);
   const snapMicRef = useRef<{
     ctx: AudioContext;
     analyser: AnalyserNode;
     bins: Uint8Array<ArrayBuffer>;
     avgHigh: number;
+    prevHigh: number;
   } | null>(null);
 
   const [stage, setStage] = useState<Stage>('landing');
@@ -156,12 +176,19 @@ export function SimpleDoom() {
   const [scannerReady, setScannerReady] = useState(false);
   const [screenDimOpacity, setScreenDimOpacity] = useState(0);
   const [stormFlash, setStormFlash] = useState(false);
+  const [scanPass, setScanPass] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
+  const [designProgress, setDesignProgress] = useState(0);
+  const [liveSuit, setLiveSuit] = useState<'doom' | 'ironman'>('doom');
+  const liveSuitRef = useRef<'doom' | 'ironman'>('doom');
+  const personSeenAtRef = useRef<number | null>(null);
 
   const setStageSync = useCallback((next: Stage) => {
     stageRef.current = next;
     stageStartRef.current = performance.now();
     cueFlagsRef.current.clear();
+    scanPassRef.current = 0;
+    setScanPass(0);
     setStage(next);
   }, []);
 
@@ -208,7 +235,16 @@ export function SimpleDoom() {
     const tracker = new DoomBodyTracker();
     trackerRef.current = tracker;
     rendererRef.current = new DoomOverlayRenderer();
+    ironRendererRef.current = new IronManOverlayRenderer();
     resizeStage(true);
+
+    // Load photoreal PBR Iron Man Mark LXXXV assets right away (use zero-circle fallback only while downloading).
+    ironSuitRef.current = getLoadedIronManAssets() ?? forgeIronManSuit();
+    void loadIronManAssets()
+      .then((suit) => {
+        ironSuitRef.current = suit;
+      })
+      .catch(() => {});
 
     // Preload MediaPipe models & cosplay assets right on page load so Snap is instant
     void tracker
@@ -249,6 +285,24 @@ export function SimpleDoom() {
     };
   }, [resizeStage, stopCamera]);
 
+  // Browsers can suspend the snap-microphone AudioContext created after the
+  // permission prompt. Resume it on the next tap/keypress so the acoustic
+  // fallback never silently dies.
+  useEffect(() => {
+    const resumeMic = () => {
+      const mic = snapMicRef.current;
+      if (mic && mic.ctx.state === 'suspended') {
+        void mic.ctx.resume().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', resumeMic, { passive: true });
+    window.addEventListener('keydown', resumeMic);
+    return () => {
+      window.removeEventListener('pointerdown', resumeMic);
+      window.removeEventListener('keydown', resumeMic);
+    };
+  }, []);
+
   useEffect(() => {
     let raf = 0;
 
@@ -259,6 +313,7 @@ export function SimpleDoom() {
       const snapped = snappedRef.current;
       const tracker = trackerRef.current;
       const renderer = rendererRef.current;
+      const ironRenderer = ironRendererRef.current;
       const curStage = stageRef.current;
 
       if (
@@ -268,6 +323,7 @@ export function SimpleDoom() {
         snapped &&
         tracker &&
         renderer &&
+        ironRenderer &&
         curStage !== 'landing' &&
         curStage !== 'requesting' &&
         curStage !== 'error'
@@ -281,12 +337,9 @@ export function SimpleDoom() {
 
           if (curStage === 'scanning') {
             const video = videoRef.current;
-            if (video && video.readyState >= 2 && video.videoWidth > 0) {
-              if (wCtx && dCtx) {
-                renderCameraFrame(wCtx, video, bgRef.current ?? document.createElement('canvas'));
-                dCtx.clearRect(0, 0, display.width, display.height);
-                dCtx.drawImage(work, 0, 0);
-              }
+            const hasFrame = Boolean(video && video.readyState >= 2 && video.videoWidth > 0);
+            if (hasFrame && video) {
+              if (wCtx) renderCameraFrame(wCtx, video, bgRef.current ?? document.createElement('canvas'));
               if (tCtx) renderTrackFrame(tCtx, video);
             }
 
@@ -297,8 +350,66 @@ export function SimpleDoom() {
               scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT, true);
             }
 
+            const scan = scanRef.current;
+            const suit = ironSuitRef.current;
+
+            if (scan) {
+              const locked = scan.personFound;
+              if (locked !== bodyLockedRef.current) {
+                bodyLockedRef.current = locked;
+                setBodyLocked(locked);
+              }
+
+              // Clean camera view until a person is detected; then the suit
+              // auto-designs onto them over a short forge sweep.
+              if (!locked) {
+                personSeenAtRef.current = null;
+                if (designProgressRef.current !== 0) {
+                  designProgressRef.current = 0;
+                  setDesignProgress(0);
+                }
+                dCtx.clearRect(0, 0, display.width, display.height);
+                if (hasFrame) dCtx.drawImage(work, 0, 0);
+                renderer.drawBodyScanHud(dCtx, scan, elapsed);
+              } else {
+                const seenAt = personSeenAtRef.current ?? now;
+                personSeenAtRef.current = seenAt;
+                const held = now - seenAt;
+                const target = clamp(held / PERSON_HOLD_MS, 0, 1);
+                // Ease the forge sweep so plates materialize rather than pop.
+                const eased = target * target * (3 - 2 * target);
+                if (Math.abs(eased - designProgressRef.current) > 0.004) {
+                  designProgressRef.current = eased;
+                  setDesignProgress(eased);
+                }
+
+                if (suit && eased > 0.02) {
+                  // Sweep-wipe the armour on: draw the suit composite, then erase
+                  // a rising band so it reads as nanotech assembling up the body.
+                  ironRenderer.drawIronManComposite(dCtx, work, scan, suit, elapsed, false);
+                  const wipeY = display.height * (1.15 - eased * 1.3);
+                  dCtx.save();
+                  dCtx.globalCompositeOperation = 'destination-out';
+                  const grad = dCtx.createLinearGradient(0, wipeY, 0, wipeY + 120);
+                  grad.addColorStop(0, 'rgba(0,0,0,1)');
+                  grad.addColorStop(1, 'rgba(0,0,0,0)');
+                  dCtx.fillStyle = grad;
+                  dCtx.fillRect(0, 0, display.width, display.height);
+                  dCtx.restore();
+                  ironRenderer.drawIronManHud(dCtx, scan, elapsed);
+                } else {
+                  dCtx.clearRect(0, 0, display.width, display.height);
+                  if (hasFrame) dCtx.drawImage(work, 0, 0);
+                  renderer.drawBodyScanHud(dCtx, scan, elapsed);
+                }
+              }
+            } else {
+              dCtx.clearRect(0, 0, display.width, display.height);
+              if (hasFrame) dCtx.drawImage(work, 0, 0);
+            }
+
             // Detect finger snap via HandLandmarker OR microphone percussive snap (armed after 650ms)
-            let snapTriggered = Boolean(elapsed > 650 && scanRef.current?.handSnapDetected);
+            let snapTriggered = Boolean(elapsed > 650 && scan?.handSnapDetected);
             const mic = snapMicRef.current;
             if (!snapTriggered && mic && elapsed > 650) {
               mic.analyser.getByteFrequencyData(mic.bins);
@@ -316,22 +427,67 @@ export function SimpleDoom() {
               }
               const lowMean = lowN ? lowSum / lowN : 0;
               const highMean = highN ? highSum / highN : 0;
-              if (highMean > Math.max(0.11, mic.avgHigh * 4.4) && highMean > lowMean * 1.25) {
+              const highTransient = highMean - mic.prevHigh;
+              mic.prevHigh = mic.prevHigh * 0.55 + highMean * 0.45;
+              // Finger snaps are broadband high-frequency transients. Comparing
+              // against both the slow room floor and the previous frame catches
+              // quiet and noisy rooms without firing on steady speech/music.
+              if (
+                highTransient > 0.042 &&
+                highMean > Math.max(0.062, mic.avgHigh * 1.72) &&
+                highMean > lowMean * 0.96
+              ) {
                 snapTriggered = true;
               } else {
                 mic.avgHigh = mic.avgHigh * 0.92 + highMean * 0.08;
               }
             }
 
-            if (snapTriggered) {
-              handleSnapRef.current?.();
-            } else if (scanRef.current) {
-              renderer.drawBodyScanHud(dCtx, scanRef.current, elapsed);
-              const locked = scanRef.current.personFound;
-              if (locked !== bodyLockedRef.current) {
-                bodyLockedRef.current = locked;
-                setBodyLocked(locked);
+            if (snapTriggered) handleSnapRef.current?.();
+          } else if (curStage === 'designing') {
+            // Brief hold on the fully-suited Iron Man before the scan passes begin.
+            const scan = scanRef.current;
+            const suit = ironSuitRef.current;
+            if (scan && suit) {
+              ironRenderer.drawIronManComposite(dCtx, snapped, scan, suit, elapsed, true);
+              ironRenderer.drawIronManHud(dCtx, scan, elapsed);
+            } else if (scan) {
+              dCtx.clearRect(0, 0, display.width, display.height);
+              dCtx.drawImage(snapped, 0, 0);
+            }
+            if (elapsed >= 700) {
+              sound.pop();
+              setStageSync('analyzing');
+            }
+          } else if (curStage === 'analyzing') {
+            const scan = scanRef.current;
+            const suit = ironSuitRef.current;
+            if (scan) {
+              const pass = Math.min(SCAN_PASS_COUNT - 1, Math.floor(elapsed / SCAN_PASS_MS));
+              const passProgress = clamp((elapsed - pass * SCAN_PASS_MS) / SCAN_PASS_MS, 0, 1);
+              if (pass !== scanPassRef.current) {
+                scanPassRef.current = pass;
+                setScanPass(pass);
+                if (pass === SCAN_PASS_COUNT - 1) sound.riser(1.15);
+                else sound.pop();
               }
+
+              if (suit) {
+                ironRenderer.drawIronManComposite(dCtx, snapped, scan, suit, elapsed, true);
+              } else {
+                dCtx.clearRect(0, 0, display.width, display.height);
+                dCtx.drawImage(snapped, 0, 0);
+              }
+              ironRenderer.drawScanPass(dCtx, scan, pass, SCAN_PASS_COUNT, passProgress, elapsed);
+
+              if (elapsed >= ANALYSIS_MS) {
+                sound.thunder(0.95, -0.35, 0.22);
+                sound.thunder(1.18, 0.38, 1.12);
+                sound.thunder(1.36, 0.0, 1.96);
+                setStageSync('dimming');
+              }
+            } else if (elapsed >= 1300) {
+              setStageSync('dimming');
             }
           } else if (curStage === 'dimming') {
             const p = clamp(elapsed / DIM_MS, 0, 1);
@@ -339,10 +495,16 @@ export function SimpleDoom() {
             const stepDim = p < 0.34 ? 0.42 : p < 0.68 ? 0.76 : 0.96;
             setScreenDimOpacity(stepDim);
 
-            dCtx.clearRect(0, 0, display.width, display.height);
-            dCtx.drawImage(snapped, 0, 0);
-            if (scanRef.current) {
-              renderer.drawDramaticStormAndReveal(dCtx, scanRef.current, 'dimming', p);
+            const frozenScan = scanRef.current;
+            const ironSuit = ironSuitRef.current;
+            if (frozenScan && ironSuit) {
+              ironRenderer.drawIronManComposite(dCtx, snapped, frozenScan, ironSuit, elapsed, true);
+            } else {
+              dCtx.clearRect(0, 0, display.width, display.height);
+              dCtx.drawImage(snapped, 0, 0);
+            }
+            if (frozenScan) {
+              renderer.drawDramaticStormAndReveal(dCtx, frozenScan, 'dimming', p);
             }
             if (elapsed >= DIM_MS) {
               setScreenDimOpacity(0.97);
@@ -424,11 +586,23 @@ export function SimpleDoom() {
                   scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT, false);
                 }
                 if (scanRef.current) {
-                  renderer.drawDoomSuitComposite(dCtx, work, scanRef.current, costume, elapsed, realAssets, false);
+                  if (liveSuitRef.current === 'ironman') {
+                    const suit = ironSuitRef.current ?? getLoadedIronManAssets() ?? forgeIronManSuit();
+                    ironSuitRef.current = suit;
+                    ironRenderer.drawIronManComposite(dCtx, work, scanRef.current, suit, elapsed, false);
+                  } else {
+                    renderer.drawDoomSuitComposite(dCtx, work, scanRef.current, costume, elapsed, realAssets, false);
+                  }
                 }
               }
             } else if (scanRef.current) {
-              renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets, true);
+              if (liveSuitRef.current === 'ironman') {
+                const suit = ironSuitRef.current ?? getLoadedIronManAssets() ?? forgeIronManSuit();
+                ironSuitRef.current = suit;
+                ironRenderer.drawIronManComposite(dCtx, snapped, scanRef.current, suit, elapsed, true);
+              } else {
+                renderer.drawDoomSuitComposite(dCtx, snapped, scanRef.current, costume, elapsed, realAssets, true);
+              }
             }
           }
         }
@@ -453,6 +627,7 @@ export function SimpleDoom() {
     scannerReadyRef.current = alreadyReady;
     setScannerReady(alreadyReady);
     scanRef.current = null;
+    scanPassRef.current = 0;
     lockedRef.current = false;
     sound.stopAmbient(0.2);
     resizeStage(true);
@@ -511,9 +686,18 @@ export function SimpleDoom() {
             analyser,
             bins: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
             avgHigh: 0.04,
+            prevHigh: 0.04,
           };
+          if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {});
         } catch {
           stopSnapMic();
+        }
+      }
+      if (!ironSuitRef.current) {
+        try {
+          ironSuitRef.current = forgeIronManSuit();
+        } catch {
+          ironSuitRef.current = null;
         }
       }
       trackerRef.current?.resetSmoothing();
@@ -532,6 +716,7 @@ export function SimpleDoom() {
   }, [resizeStage, setStageSync, stopCamera, stopSnapMic]);
 
   const handleSnap = useCallback(() => {
+    if (stageRef.current !== 'scanning') return;
     const display = displayRef.current;
     const work = workRef.current;
     const snapped = snappedRef.current;
@@ -562,25 +747,54 @@ export function SimpleDoom() {
     const monoTs = Math.max(prevTsRef.current + 1, Math.round(performance.now()));
     prevTsRef.current = monoTs;
     scanRef.current = tracker.scanFrame(track, monoTs, STAGE_WIDTH, STAGE_HEIGHT, false);
+    if (!ironSuitRef.current) {
+      try {
+        ironSuitRef.current = forgeIronManSuit();
+      } catch {
+        ironSuitRef.current = null;
+      }
+    }
     costumeRef.current = forgeDoctorDoomCostume();
     rendererRef.current?.resetClothInertia();
+    ironRendererRef.current?.resetCache();
     lockedRef.current = true;
+    scanPassRef.current = 0;
+    designProgressRef.current = 1;
 
     sound.shutter();
     sound.startStorm();
     sound.thunder(0.55, -0.4, 0.25);
-    setStageSync('dimming');
+    setStageSync('designing');
   }, [setStageSync, stopSnapMic]);
 
   useEffect(() => {
     handleSnapRef.current = handleSnap;
   }, [handleSnap]);
 
+  // Space / Enter snaps too, so the transformation is never blocked by a
+  // missed hand gesture or a mic-less laptop.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (stageRef.current !== 'scanning') return;
+      if (event.code !== 'Space' && event.code !== 'Enter') return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'BUTTON' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+        return;
+      }
+      event.preventDefault();
+      sound.ensure();
+      handleSnapRef.current?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const handleReset = useCallback(() => {
     sound.stopAmbient(0.25);
     sound.click();
     stopCamera();
     rendererRef.current?.resetClothInertia();
+    ironRendererRef.current?.resetCache();
     setScreenDimOpacity(0);
     setStormFlash(false);
     lockedRef.current = false;
@@ -607,7 +821,7 @@ export function SimpleDoom() {
   const particleMode =
     stage === 'landing' || stage === 'requesting' || stage === 'error'
       ? 'landing'
-      : stage === 'scanning'
+      : stage === 'scanning' || stage === 'designing' || stage === 'analyzing'
         ? 'working'
         : stage === 'dimming' || stage === 'thunder' || stage === 'revealing'
           ? 'working'
@@ -615,21 +829,25 @@ export function SimpleDoom() {
 
   const showCanvas =
     stage === 'scanning' ||
+    stage === 'designing' ||
+    stage === 'analyzing' ||
     stage === 'dimming' ||
     stage === 'thunder' ||
     stage === 'revealing' ||
     stage === 'done';
 
   const scanningStatus = !scannerReady
-    ? 'Camera live · warming AI tracker (Snap ready)'
-    : bodyLocked
-      ? 'Locked · snap fingers or press Snap'
-      : 'Step into frame · snap fingers or press Snap';
+    ? 'Loading body scanner…'
+    : !bodyLocked
+      ? 'Step into frame · armor auto-fits to your body'
+      : 'Armor locked · snap your fingers to transform';
 
   return (
     <main
       className={`doom${showCanvas ? ' is-live' : ''}${stage === 'done' ? ' is-doom' : ''}${
         stage === 'dimming' || stage === 'thunder' || stage === 'revealing' ? ' is-storm' : ''
+      }${stage === 'scanning' || stage === 'designing' || stage === 'analyzing' ? ' is-ironman' : ''}${
+        stage === 'analyzing' ? ' is-analyzing' : ''
       }`}
     >
       <div className="doom__aura" aria-hidden="true" />
@@ -658,7 +876,7 @@ export function SimpleDoom() {
             <div className="doom__scan-head">
               <span className="doom__scan-brand">
                 <span className={`doom__dot${bodyLocked ? ' is-locked' : ''}`} aria-hidden="true" />
-                Doom Armor Scan · 16:9
+                {bodyLocked ? 'Forging Mark LXXXV · Fitting' : 'Camera Live · Looking for You'}
               </span>
               <button
                 type="button"
@@ -672,16 +890,69 @@ export function SimpleDoom() {
             </div>
 
             <div className="doom__scan-foot">
-              <p className={`doom__scan-state${bodyLocked ? ' is-locked' : ''}`} aria-live="polite">
-                {scanningStatus}
-              </p>
+              {designProgress > 0.02 ? (
+                <>
+                  <div className={`doom__forge-bar${designProgress > 0.02 ? ' is-active' : ''}`} aria-hidden="true">
+                    <span style={{ width: `${Math.round(designProgress * 100)}%` }} />
+                  </div>
+                  <p className={`doom__scan-state${bodyLocked ? ' is-locked' : ''}`} aria-live="polite">
+                    {bodyLocked
+                      ? 'Suit fitted · snap to transform'
+                      : 'Person detected · designing your Iron Man suit'}
+                  </p>
+                  <p className="doom__scan-caption">
+                    {bodyLocked
+                      ? 'SNAP FINGERS (THUMB + MIDDLE) TO TRIGGER CINEMATIC'
+                      : 'STAY STILL · ARMOR IS FORMING'}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className={`doom__scan-state${bodyLocked ? ' is-locked' : ''}`} aria-live="polite">
+                    {scanningStatus}
+                  </p>
+                  <p className="doom__scan-caption">
+                    {bodyLocked ? 'SNAP FINGERS TO TRANSFORM' : 'FACE THE CAMERA · STAY IN FRAME'}
+                  </p>
+                </>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {stage === 'analyzing' ? (
+          <div className="doom__analyze" role="status" aria-live="polite">
+            <div className="doom__scan-head">
+              <span className="doom__scan-brand doom__scan-brand--iron">
+                <span className="doom__dot is-locked" aria-hidden="true" />
+                Stark OS · Body Scan {scanPass + 1}/{SCAN_PASS_COUNT}
+              </span>
               <button
                 type="button"
-                className="doom__button doom__button--snap"
-                onClick={handleSnap}
+                className="doom__close"
+                onClick={handleReset}
+                aria-label="Cancel body scan"
+                title="Cancel"
               >
-                <span className="doom__button-label">Snap</span>
+                <X size={17} strokeWidth={1.8} />
               </button>
+            </div>
+
+            <div className="doom__analyze-foot">
+              <p className="doom__analyze-label">{SCAN_PASS_LABELS[scanPass]}</p>
+              <ol className="doom__analyze-steps">
+                {SCAN_PASS_LABELS.map((label, index) => (
+                  <li
+                    key={label}
+                    className={`doom__analyze-step${
+                      index === scanPass ? ' is-active' : index < scanPass ? ' is-done' : ''
+                    }`}
+                  >
+                    <span className="doom__analyze-index">{String(index + 1).padStart(2, '0')}</span>
+                    <span className="doom__analyze-name">{label}</span>
+                  </li>
+                ))}
+              </ol>
             </div>
           </div>
         ) : null}
@@ -711,6 +982,26 @@ export function SimpleDoom() {
             <div className="doom__finish-foot">
               <button
                 type="button"
+                className={`doom__button doom__button--suit${liveSuit === 'doom' ? ' is-active' : ''}`}
+                onClick={() => {
+                  liveSuitRef.current = 'doom';
+                  setLiveSuit('doom');
+                }}
+              >
+                <span className="doom__button-label">Doctor Doom</span>
+              </button>
+              <button
+                type="button"
+                className={`doom__button doom__button--suit is-iron${liveSuit === 'ironman' ? ' is-active' : ''}`}
+                onClick={() => {
+                  liveSuitRef.current = 'ironman';
+                  setLiveSuit('ironman');
+                }}
+              >
+                <span className="doom__button-label">Iron Man</span>
+              </button>
+              <button
+                type="button"
                 className="doom__button doom__button--retake"
                 onClick={() => void handleConvertToDoom()}
               >
@@ -726,17 +1017,23 @@ export function SimpleDoom() {
           <div className="doom__cape-bg" aria-hidden="true" />
           <div className="doom__sigil" aria-hidden="true" />
           {stage === 'landing' ? (
-            <button
-              type="button"
-              className="doom__button doom__button--cam"
-              onClick={() => void handleConvertToDoom()}
-              aria-label="Open camera and convert to Doctor Doom"
-            >
-              <span className="doom__cam-icon" aria-hidden="true">
-                <Camera size={22} strokeWidth={1.9} />
-              </span>
-              <span className="doom__button-label">Convert to Doom</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="doom__button doom__button--cam"
+                onClick={() => void handleConvertToDoom()}
+                aria-label="Open camera and suit up as Iron Man"
+              >
+                <span className="doom__cam-icon" aria-hidden="true">
+                  <Camera size={22} strokeWidth={1.9} />
+                </span>
+                <span className="doom__button-label">Suit Up as Iron Man</span>
+              </button>
+              <p className="doom__hero-hint">
+                <Sparkles size={13} strokeWidth={1.9} aria-hidden="true" />
+                Snap your fingers to reveal Doctor Doom
+              </p>
+            </>
           ) : null}
 
           {stage === 'requesting' ? (
@@ -756,7 +1053,7 @@ export function SimpleDoom() {
                 className="doom__button doom__button--hero"
                 onClick={() => void handleConvertToDoom()}
               >
-                <span className="doom__button-label">Convert to Doom</span>
+                <span className="doom__button-label">Try Camera Again</span>
               </button>
             </>
           ) : null}
