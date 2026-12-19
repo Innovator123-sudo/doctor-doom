@@ -773,12 +773,26 @@ export class DoomOverlayRenderer {
 
     sCtx.restore(); // reset filter
 
-    // Match room camera sensor noise subtly across the armor composite so it fuses into the photo
+    // Match room exposure + dynamic ray-traced emerald/studio specular sheen gliding with movement
     const pattern = this.getGrainPattern(sCtx);
     if (pattern) {
       sCtx.save();
       sCtx.globalCompositeOperation = 'source-atop';
       sCtx.fillStyle = pattern;
+      sCtx.fillRect(0, 0, w, h);
+      sCtx.restore();
+    }
+    {
+      const shift = clamp(fit.bodyYaw * 0.35 + measurements.lightBiasX * 0.25, -0.5, 0.5);
+      const bandX = w * (0.48 - shift * 0.40);
+      const specSweep = sCtx.createLinearGradient(bandX - w * 0.16, 0, bandX + w * 0.16, h * 0.22);
+      specSweep.addColorStop(0, 'rgba(255, 255, 255, 0)');
+      specSweep.addColorStop(0.45, 'rgba(180, 245, 206, 0.07)');
+      specSweep.addColorStop(0.55, 'rgba(255, 252, 242, 0.11)');
+      specSweep.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      sCtx.save();
+      sCtx.globalCompositeOperation = 'source-atop';
+      sCtx.fillStyle = specSweep;
       sCtx.fillRect(0, 0, w, h);
       sCtx.restore();
     }

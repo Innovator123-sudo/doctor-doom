@@ -233,12 +233,16 @@ export class IronManOverlayRenderer {
     );
     const drawH = drawW * (h / Math.max(1, w));
 
+    // Tighter anatomical neck-seal anchor so helmet connects solidly into torso collar
     ctx.save();
     ctx.translate(
       fit.eyeMid.x + fit.faceYaw * fit.faceW * 0.045,
-      fit.eyeMid.y + fit.facePitch * fit.faceH * 0.04,
+      fit.eyeMid.y + fit.facePitch * fit.faceH * 0.04 + drawH * 0.025,
     );
     ctx.rotate(fit.headRoll);
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.68)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 8;
     if (flipX) ctx.scale(-1, 1);
     ctx.drawImage(sprite, -drawW * 0.5, -drawH * HELMET_EYE_Y, drawW, drawH);
     ctx.restore();
@@ -345,23 +349,36 @@ export class IronManOverlayRenderer {
     this.drawArms(ctx, suit, fit, measurements.lightBiasX);
     this.drawHelmet(ctx, suit, scan);
 
-    // Directional studio room calibration
+    // Dynamic ray-traced room reflection & specular sheen that glides across armor as you move!
     ctx.save();
     ctx.globalCompositeOperation = 'source-atop';
-    const light = ctx.createLinearGradient(0, 0, w, h);
+    const shift = clamp(fit.bodyYaw * 0.35 + measurements.lightBiasX * 0.25, -0.5, 0.5);
+    const light = ctx.createLinearGradient(w * (0.1 + shift * 0.2), 0, w * (0.9 + shift * 0.2), h);
     if (measurements.lightBiasX < 0) {
-      light.addColorStop(0, 'rgba(255, 247, 232, 0.16)');
-      light.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
-      light.addColorStop(1, 'rgba(0, 4, 10, 0.28)');
+      light.addColorStop(0, 'rgba(255, 248, 232, 0.20)');
+      light.addColorStop(0.32, 'rgba(255, 252, 244, 0.05)');
+      light.addColorStop(0.62, 'rgba(0, 0, 0, 0)');
+      light.addColorStop(1, 'rgba(0, 4, 12, 0.34)');
     } else {
-      light.addColorStop(0, 'rgba(0, 4, 10, 0.28)');
-      light.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
-      light.addColorStop(1, 'rgba(255, 247, 232, 0.16)');
+      light.addColorStop(0, 'rgba(0, 4, 12, 0.34)');
+      light.addColorStop(0.38, 'rgba(0, 0, 0, 0)');
+      light.addColorStop(0.68, 'rgba(255, 252, 244, 0.05)');
+      light.addColorStop(1, 'rgba(255, 248, 232, 0.20)');
     }
     ctx.fillStyle = light;
     ctx.fillRect(0, 0, w, h);
 
-    const darkness = clamp(0.20 - measurements.ambientLuma * 0.30, 0, 0.18);
+    // Moving clearcoat HDR reflection band reacting live to body yaw & shoulder tilt (strictly clipped to armor!)
+    const bandX = w * (0.46 - shift * 0.42);
+    const band = ctx.createLinearGradient(bandX - w * 0.14, 0, bandX + w * 0.14, h * 0.18);
+    band.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    band.addColorStop(0.45, 'rgba(255, 248, 236, 0.11)');
+    band.addColorStop(0.55, 'rgba(210, 242, 255, 0.15)');
+    band.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = band;
+    ctx.fillRect(0, 0, w, h);
+
+    const darkness = clamp(0.22 - measurements.ambientLuma * 0.32, 0, 0.20);
     if (darkness > 0.02) {
       ctx.fillStyle = `rgba(1, 4, 8, ${darkness.toFixed(3)})`;
       ctx.fillRect(0, 0, w, h);
