@@ -61,7 +61,7 @@ function drawArmPhotoPiece(
   if (len < 12) return;
   const angle = Math.atan2(jointB.y - jointA.y, jointB.x - jointA.x) - Math.PI * 0.5;
   const totalH = len * (1 + topOverhangFrac + botOverhangFrac);
-  const effW = clamp(totalH * 0.44, thickness * 0.62, thickness);
+  const effW = clamp(totalH * 0.48, thickness * 0.72, thickness * 1.18);
   const shaded = getShadedPiece(sprite, lightBiasX, true);
   ctx.save();
   ctx.translate(jointA.x, jointA.y);
@@ -124,6 +124,7 @@ export class DoomOverlayRenderer {
   private lowFreqCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private suitCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private coverCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+  private fusionCanvas: HTMLCanvasElement | null = null;
   private curtainCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
   private grainTile: HTMLCanvasElement | null = null;
   private customMaskCanvas: HTMLCanvasElement | null = null;
@@ -495,8 +496,8 @@ export class DoomOverlayRenderer {
     if (scan.facingAway) {
       this.drawDoomBack(sCtx, scan, costume, realAssets ?? null, w, h);
     } else if (realAssets) {
-      const isSide = scan.facingView === 'left' || scan.facingView === 'right';
-      const flipSide = scan.facingView === 'right';
+      const isSide = (scan.facingView === 'left' || scan.facingView === 'right') && Math.abs(fit.bodyYaw) > 0.56;
+      const flipSide = isSide && scan.facingView === 'right';
       // 1. Studio-Photographed Articulated Titanium Thighs, Knees, Shins & Boots (strictly when full legs are visible!)
       if (fit.hasLegs) {
         const gLegUpper = clamp(sw * 0.36, 36, 150);
@@ -581,43 +582,67 @@ export class DoomOverlayRenderer {
         sCtx.restore();
       }
 
-      // 3. Full Articulated Brushed Titanium Arms & Gauntlets anchored cleanly at outer shoulders
+      // 3. Full Articulated Brushed Titanium Arms & Gauntlets auto-scaled to real arm + hand span
       const shVecX = (sR.x - sL.x) / Math.max(1, sw);
       const shVecY = (sR.y - sL.y) / Math.max(1, sw);
       const armOutShift = sw * 0.05;
-      const armUpperW = clamp(sw * 0.34, 34, 152);
-      const armForearmW = clamp(sw * 0.31, 32, 140);
+      const baseUpperW = clamp(sw * 0.40, 42, 220);
       const armsConfig = [
         { arm: fit.armLeft, flipX: false, outSign: -1 },
         { arm: fit.armRight, flipX: true, outSign: 1 },
       ];
       sCtx.save();
-      sCtx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-      sCtx.shadowBlur = 10;
+      sCtx.shadowColor = 'rgba(0, 0, 0, 0.62)';
+      sCtx.shadowBlur = 12;
       armsConfig.forEach(({ arm, flipX, outSign }) => {
         const sh = {
           ...arm.shoulder,
           x: arm.shoulder.x + shVecX * armOutShift * outSign,
           y: arm.shoulder.y + shVecY * armOutShift * outSign,
         };
-        const elbowVisible = arm.elbow.visible && arm.elbow.y < h * 0.98;
-        const wristVisible = arm.wrist.visible && arm.wrist.y < h * 0.98;
+        const elbowVisible = arm.elbow.visible && arm.elbow.y < h * 1.06;
+        const wristVisible = arm.wrist.visible && arm.wrist.y < h * 1.06;
         // If lower arm is off-camera or folded tightly inward onto chest, hang upper arm cleanly outside torso
         const tuckedInward =
-          elbowVisible && Math.abs(arm.elbow.x - shoulderMid.x) < sw * 0.28 && arm.elbow.y > sh.y + sw * 0.1;
+          elbowVisible && Math.abs(arm.elbow.x - shoulderMid.x) < sw * 0.26 && arm.elbow.y > sh.y + sw * 0.1;
         const elbowTarget =
           elbowVisible && !tuckedInward
             ? arm.elbow
-            : { x: sh.x + outSign * sw * 0.1, y: sh.y + th * 0.48, visible: arm.shoulder.visible };
+            : { x: sh.x + outSign * sw * 0.12, y: sh.y + th * 0.50, visible: arm.shoulder.visible };
+
+        const upperLen = Math.max(20, dist(sh, elbowTarget));
+        const armUpperW = clamp(Math.max(baseUpperW, upperLen * 0.50), 42, 250);
 
         if (arm.shoulder.visible || elbowVisible) {
-          drawArmPhotoPiece(sCtx, realAssets.armUpper, sh, elbowTarget, armUpperW, 0.18, 0.16, flipX);
+          drawArmPhotoPiece(sCtx, realAssets.armUpper, sh, elbowTarget, armUpperW, 0.18, 0.18, flipX, measurements.lightBiasX);
         }
         if ((elbowVisible || wristVisible) && !tuckedInward) {
-          drawArmPhotoPiece(sCtx, realAssets.armForearm, elbowTarget, arm.wrist, armForearmW, 0.12, 0.44, flipX);
+          const foreLen = Math.max(24, dist(elbowTarget, arm.wrist));
+          const targetHandLen = Math.max(arm.handLength * 1.18, foreLen * 0.62);
+          const botOverhang = clamp(targetHandLen / foreLen, 0.56, 1.48);
+          const armForearmW = clamp(Math.max(sw * 0.36, foreLen * 0.52, arm.handSpan * 1.06), 42, 280);
+          const aimPt = arm.handTip.visible
+            ? {
+                x: arm.wrist.x + (arm.handTip.x - arm.wrist.x) * 0.45,
+                y: arm.wrist.y + (arm.handTip.y - arm.wrist.y) * 0.45,
+                visible: true,
+              }
+            : arm.wrist;
+          drawArmPhotoPiece(sCtx, realAssets.armForearm, elbowTarget, aimPt, armForearmW, 0.14, botOverhang, flipX, measurements.lightBiasX);
         }
       });
       sCtx.restore();
+
+      // Grounding contact shadow pools at shoulder cowl and beneath hood
+      drawJointAO(
+        sCtx,
+        [
+          { x: sL.x, y: sL.y + sw * 0.04, r: sw * 0.18, angle: shoulderRoll },
+          { x: sR.x, y: sR.y + sw * 0.04, r: sw * 0.18, angle: shoulderRoll },
+          { x: fit.eyeMid.x, y: fit.eyeMid.y + fit.faceH * 0.52, r: fit.faceW * 0.62, angle: fit.headRoll },
+        ],
+        0.34,
+      );
 
       // 4. Sleek 3D Emerald Wool Hood & Forged Titanium Mask (switches to side profile on turn!)
       const activeHood = isSide ? realAssets.hoodMaskSide : realAssets.hoodMask;
@@ -773,7 +798,10 @@ export class DoomOverlayRenderer {
 
     sCtx.restore(); // reset filter
 
-    // Match room exposure + dynamic ray-traced emerald/studio specular sheen gliding with movement
+    // Match room exposure + fuse real room lighting so Doom armor sits inside the webcam scene
+    if (!this.fusionCanvas) this.fusionCanvas = document.createElement('canvas');
+    fuseRoomLighting(sCtx, this.fusionCanvas, this.lowFreqCanvas, w, h, 0.22);
+
     const pattern = this.getGrainPattern(sCtx);
     if (pattern) {
       sCtx.save();
@@ -894,8 +922,7 @@ export class DoomOverlayRenderer {
     const shVecX = (sR.x - sL.x) / Math.max(1, sw);
     const shVecY = (sR.y - sL.y) / Math.max(1, sw);
     const outShift = sw * 0.05;
-    const upperW = clamp(sw * 0.34, 34, 152);
-    const forearmW = clamp(sw * 0.31, 32, 140);
+    const upperW = clamp(sw * 0.36, 40, 210);
     [
       { arm: fit.armLeft, flipX: false, outSign: -1 },
       { arm: fit.armRight, flipX: true, outSign: 1 },
@@ -905,22 +932,32 @@ export class DoomOverlayRenderer {
         x: arm.shoulder.x + shVecX * outShift * outSign,
         y: arm.shoulder.y + shVecY * outShift * outSign,
       };
-      const elbowVisible = arm.elbow.visible && arm.elbow.y < h * 0.98;
-      const wristVisible = arm.wrist.visible && arm.wrist.y < h * 0.98;
-      const elbowTarget =
-        elbowVisible
-          ? arm.elbow
-          : { x: shoulder.x + outSign * sw * 0.1, y: shoulder.y + th * 0.48, visible: arm.shoulder.visible };
+      const elbowVisible = arm.elbow.visible && arm.elbow.y < h * 1.06;
+      const wristVisible = arm.wrist.visible && arm.wrist.y < h * 1.06;
+      const elbowTarget = elbowVisible
+        ? arm.elbow
+        : { x: shoulder.x + outSign * sw * 0.12, y: shoulder.y + th * 0.50, visible: arm.shoulder.visible };
+
+      const foreLen = Math.max(24, dist(elbowTarget, arm.wrist));
+      const botOverhang = clamp(Math.max(arm.handLength * 1.18, foreLen * 0.62) / foreLen, 0.56, 1.48);
+      const forearmW = clamp(Math.max(sw * 0.34, foreLen * 0.50, arm.handSpan * 1.04), 40, 260);
+      const aimPt = arm.handTip.visible
+        ? {
+            x: arm.wrist.x + (arm.handTip.x - arm.wrist.x) * 0.45,
+            y: arm.wrist.y + (arm.handTip.y - arm.wrist.y) * 0.45,
+            visible: true,
+          }
+        : arm.wrist;
 
       if (realAssets) {
-        drawArmPhotoPiece(sCtx, realAssets.armUpper, shoulder, elbowTarget, upperW, 0.18, 0.16, flipX);
+        drawArmPhotoPiece(sCtx, realAssets.armUpper, shoulder, elbowTarget, upperW, 0.18, 0.18, flipX, measurements.lightBiasX);
         if (elbowVisible || wristVisible) {
-          drawArmPhotoPiece(sCtx, realAssets.armForearm, elbowTarget, arm.wrist, forearmW, 0.12, 0.44, flipX);
+          drawArmPhotoPiece(sCtx, realAssets.armForearm, elbowTarget, aimPt, forearmW, 0.14, botOverhang, flipX, measurements.lightBiasX);
         }
       } else {
         drawLimbSprite(sCtx, costume.armSegment, shoulder, elbowTarget, upperW * 0.86, 1.12, flipX);
         if (elbowVisible || wristVisible) {
-          drawLimbSprite(sCtx, costume.forearmGauntlet, elbowTarget, arm.wrist, forearmW * 0.86, 1.2, flipX);
+          drawLimbSprite(sCtx, costume.forearmGauntlet, elbowTarget, aimPt, forearmW * 0.86, 1.35, flipX);
         }
       }
     });

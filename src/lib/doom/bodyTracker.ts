@@ -856,24 +856,25 @@ export class DoomBodyTracker {
     const smoothedLandmarks = this.smoothLandmarks(rawLandmarks, timestampMs);
     const smoothedFace = this.smoothFaceLandmarks(rawFace, timestampMs);
 
-    // Front/back suit switching: once the face has been seen, losing it while
-    // the body is still tracked means the wearer has turned around. Hysteresis
-    // prevents flicker on a blink, look-down or raised hand. A pose-only back
-    // cue (nose occluded but both shoulders confidently tracked) also handles
-    // users who start the experience facing away from the camera.
+    // Front/back suit switching with strong front bias:
+    // NEVER flip to back armor just because FaceLandmarker dropped out behind a
+    // raised hand or in dim room light! Only switch to 'back' when Pose confirms
+    // the wearer's nose is hidden behind their head while both shoulders are clear.
+    const noseVis = smoothedLandmarks?.[0]?.visibility ?? 0;
+    const sh11Vis = smoothedLandmarks?.[11]?.visibility ?? 0;
+    const sh12Vis = smoothedLandmarks?.[12]?.visibility ?? 0;
+    const poseShowsFront = Boolean(smoothedLandmarks) && noseVis > 0.42;
     const poseLooksBack =
       Boolean(smoothedLandmarks) &&
-      (smoothedLandmarks![0]?.visibility ?? 0) < 0.34 &&
-      (smoothedLandmarks![11]?.visibility ?? 0) > 0.5 &&
-      (smoothedLandmarks![12]?.visibility ?? 0) > 0.5;
+      noseVis < 0.24 &&
+      sh11Vis > 0.56 &&
+      sh12Vis > 0.56;
 
-    if (smoothedFace) {
+    if (smoothedFace || poseShowsFront) {
       this.faceEverSeen = true;
       this.lastFaceSeenAt = timestampMs;
       this.facingAway = false;
-    } else if (poseLooksBack && timestampMs - this.lastFaceSeenAt > 850) {
-      this.facingAway = true;
-    } else if (this.faceEverSeen && smoothedLandmarks && timestampMs - this.lastFaceSeenAt > 720) {
+    } else if (poseLooksBack && timestampMs - this.lastFaceSeenAt > 1100) {
       this.facingAway = true;
     }
 
@@ -886,11 +887,13 @@ export class DoomBodyTracker {
       smoothedLandmarks ?? smoothedFace,
     );
     const fit = extractDoomBodyFit(smoothedLandmarks, outW, outH, bounds, smoothedFace);
+    // Use generous side-profile hysteresis (±0.62 enter / ±0.48 exit) so normal
+    // head tilts or talking to the camera ALWAYS keep the hero front armor locked!
     if (this.facingAway) {
       this.facingView = 'back';
-    } else if (fit.bodyYaw < -0.34 || (this.facingView === 'left' && fit.bodyYaw < -0.22)) {
+    } else if (fit.bodyYaw < -0.62 || (this.facingView === 'left' && fit.bodyYaw < -0.48)) {
       this.facingView = 'left';
-    } else if (fit.bodyYaw > 0.34 || (this.facingView === 'right' && fit.bodyYaw > 0.22)) {
+    } else if (fit.bodyYaw > 0.62 || (this.facingView === 'right' && fit.bodyYaw > 0.48)) {
       this.facingView = 'right';
     } else {
       this.facingView = 'front';

@@ -218,13 +218,15 @@ export class IronManOverlayRenderer {
 
   private drawHelmet(ctx: CanvasRenderingContext2D, suit: IronManSuit, scan: BodyScanFrame) {
     const { fit, facingView } = scan;
-    const sprite =
-      facingView === 'back'
-        ? suit.helmetBack
-        : facingView === 'left' || facingView === 'right'
-          ? suit.helmetSide
-          : suit.helmetFront;
-    const flipX = facingView === 'right';
+    const isBack = facingView === 'back';
+    // Only flip to side-profile helmet on a strong sideways turn (> ~0.62)
+    const showSide = (facingView === 'left' || facingView === 'right') && Math.abs(fit.bodyYaw) > 0.56;
+    const sprite = isBack
+      ? suit.helmetBack
+      : showSide
+        ? suit.helmetSide
+        : suit.helmetFront;
+    const flipX = showSide && facingView === 'right';
     const { w, h } = spriteSize(sprite);
     const drawW = clamp(
       Math.max(fit.faceW * 1.46, fit.eyeDist * 2.45),
@@ -250,8 +252,7 @@ export class IronManOverlayRenderer {
 
   private drawArms(ctx: CanvasRenderingContext2D, suit: IronManSuit, fit: DoomBodyFit, lightBiasX: number) {
     const sw = fit.shoulderWidth;
-    const upperW = clamp(sw * 0.36, 44, 200);
-    const forearmW = clamp(sw * 0.32, 40, 185);
+    const baseUpperW = clamp(sw * 0.42, 48, 250);
     const shVecX = (fit.sR.x - fit.sL.x) / Math.max(1, sw);
     const shVecY = (fit.sR.y - fit.sL.y) / Math.max(1, sw);
     const outShift = sw * 0.04;
@@ -262,28 +263,45 @@ export class IronManOverlayRenderer {
     ];
 
     ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.56)';
-    ctx.shadowBlur = 10;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+    ctx.shadowBlur = 12;
     arms.forEach(({ arm, flipX, outSign }) => {
       const shoulder = {
         ...arm.shoulder,
         x: arm.shoulder.x + shVecX * outShift * outSign,
         y: arm.shoulder.y + shVecY * outShift * outSign,
       };
-      const elbowVisible = arm.elbow.visible && arm.elbow.y < fit.height * 1.02;
-      const wristVisible = arm.wrist.visible && arm.wrist.y < fit.height * 1.02;
+      const elbowVisible = arm.elbow.visible && arm.elbow.y < fit.height * 1.06;
+      const wristVisible = arm.wrist.visible && arm.wrist.y < fit.height * 1.06;
       const tuckedInward =
-        elbowVisible && Math.abs(arm.elbow.x - fit.shoulderMid.x) < sw * 0.28 && arm.elbow.y > shoulder.y + sw * 0.1;
+        elbowVisible && Math.abs(arm.elbow.x - fit.shoulderMid.x) < sw * 0.26 && arm.elbow.y > shoulder.y + sw * 0.1;
       const elbowTarget =
         elbowVisible && !tuckedInward
           ? arm.elbow
-          : { x: shoulder.x + outSign * sw * 0.10, y: shoulder.y + fit.torsoHeight * 0.48, visible: false };
+          : { x: shoulder.x + outSign * sw * 0.12, y: shoulder.y + fit.torsoHeight * 0.50, visible: false };
+
+      const upperLen = Math.max(20, dist(shoulder, elbowTarget));
+      const upperW = clamp(Math.max(baseUpperW, upperLen * 0.52), 48, 280);
 
       if (arm.shoulder.visible || elbowVisible) {
-        drawArticulatedSprite(ctx, suit.armUpper, shoulder, elbowTarget, upperW, 0.10, 0.06, flipX, lightBiasX);
+        drawArticulatedSprite(ctx, suit.armUpper, shoulder, elbowTarget, upperW, 0.14, 0.12, flipX, lightBiasX);
       }
       if ((elbowVisible || wristVisible) && !tuckedInward) {
-        drawArticulatedSprite(ctx, suit.forearm, elbowTarget, arm.wrist, forearmW, 0.06, 0.34, flipX, lightBiasX);
+        const foreLen = Math.max(24, dist(elbowTarget, arm.wrist));
+        // Auto-grow forearm + glove dynamically to cover real tracked hand length & width (even raised close to webcam!)
+        const targetHandLen = Math.max(arm.handLength * 1.18, foreLen * 0.62);
+        const botOverhang = clamp(targetHandLen / foreLen, 0.56, 1.48);
+        const forearmW = clamp(Math.max(sw * 0.38, foreLen * 0.54, arm.handSpan * 1.08), 46, 300);
+        // Aim from elbow through wrist toward handTip so the gloved fingers track the raised hand angle cleanly
+        const targetTip = arm.handTip.visible ? arm.handTip : arm.wrist;
+        const aimAnglePt = arm.handTip.visible
+          ? {
+              x: arm.wrist.x + (targetTip.x - arm.wrist.x) * 0.45,
+              y: arm.wrist.y + (targetTip.y - arm.wrist.y) * 0.45,
+              visible: true,
+            }
+          : arm.wrist;
+        drawArticulatedSprite(ctx, suit.forearm, elbowTarget, aimAnglePt, forearmW, 0.10, botOverhang, flipX, lightBiasX);
       }
     });
     ctx.restore();
@@ -334,6 +352,8 @@ export class IronManOverlayRenderer {
   ) {
     const { fit, measurements, facingView } = scan;
     const isBack = facingView === 'back';
+    // Keep the rich 4K front torso & helmet locked for normal front/3-4 angles;
+    // only swap to side profile when the wearer genuinely turns far sideways.
     const isSide = facingView === 'left' || facingView === 'right';
 
     this.drawLegs(ctx, suit, fit, measurements.lightBiasX);

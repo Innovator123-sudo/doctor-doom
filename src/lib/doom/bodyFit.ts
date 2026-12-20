@@ -62,8 +62,8 @@ export interface DoomBodyFit {
   facePitch: number;
   bodyYaw: number;
   headRoll: number;
-  armLeft: { shoulder: Pt; elbow: Pt; wrist: Pt };
-  armRight: { shoulder: Pt; elbow: Pt; wrist: Pt };
+  armLeft: { shoulder: Pt; elbow: Pt; wrist: Pt; handTip: Pt; handLength: number; handSpan: number };
+  armRight: { shoulder: Pt; elbow: Pt; wrist: Pt; handTip: Pt; handLength: number; handSpan: number };
   legLeft: { hip: Pt; knee: Pt; ankle: Pt };
   legRight: { hip: Pt; knee: Pt; ankle: Pt };
   hasLegs: boolean;
@@ -306,30 +306,89 @@ export function extractDoomBodyFit(
   const hipWidth = clamp(dist(hL, hR), shoulderWidth * 0.56, shoulderWidth * 1.14);
   const torsoHeight = clamp(dist(shoulderMid, hipMid), shoulderWidth * 0.9, shoulderWidth * 2.08);
 
-  const pairArm = (shIdx: 11 | 12, elIdx: 13 | 14, wrIdx: 15 | 16, shPt: Pt, sideDir: -1 | 1) => {
+  const pairArm = (
+    shIdx: 11 | 12,
+    elIdx: 13 | 14,
+    wrIdx: 15 | 16,
+    pkIdx: 17 | 18,
+    ixIdx: 19 | 20,
+    thIdx: 21 | 22,
+    shPt: Pt,
+    sideDir: -1 | 1,
+  ) => {
     const elbowLm = landmarks?.[elIdx];
     const wristLm = landmarks?.[wrIdx];
-    const elOk = Boolean(elbowLm && isConfident(elbowLm, 0.2) && elbowLm.y * height < height * 1.08);
-    const wrOk = Boolean(wristLm && isConfident(wristLm, 0.2) && wristLm.y * height < height * 1.08);
+    const pinkyLm = landmarks?.[pkIdx];
+    const indexLm = landmarks?.[ixIdx];
+    const thumbLm = landmarks?.[thIdx];
+    const elOk = Boolean(elbowLm && isConfident(elbowLm, 0.18) && elbowLm.y * height < height * 1.12);
+    const wrOk = Boolean(wristLm && isConfident(wristLm, 0.18) && wristLm.y * height < height * 1.12);
     const elbow: Pt = elOk
       ? toPt(elbowLm!, width, height)
       : {
-          x: shPt.x + sideDir * shoulderWidth * 0.16,
-          y: shPt.y + torsoHeight * 0.48,
+          x: shPt.x + sideDir * shoulderWidth * 0.18,
+          y: shPt.y + torsoHeight * 0.50,
           visible: false,
         };
     const wrist: Pt = wrOk
       ? toPt(wristLm!, width, height)
       : {
-          x: elbow.x + sideDir * shoulderWidth * 0.04,
-          y: elbow.y + torsoHeight * 0.44,
+          x: elbow.x + sideDir * shoulderWidth * 0.05,
+          y: elbow.y + torsoHeight * 0.46,
           visible: false,
         };
-    return { shoulder: shPt, elbow, wrist };
+
+    // Estimate real finger-tip reach & palm width from Pose hand landmarks (17-22).
+    // Pose index/pinky land near the knuckles (~55% of full wrist-to-fingertip length),
+    // so projecting by 1.85× reliably covers outstretched fingers even close to the lens.
+    const elbowToWrist = Math.max(24, dist(elbow, wrist));
+    const pkOk = Boolean(pinkyLm && isConfident(pinkyLm, 0.16));
+    const ixOk = Boolean(indexLm && isConfident(indexLm, 0.16));
+    const thOk = Boolean(thumbLm && isConfident(thumbLm, 0.16));
+    let handTip: Pt;
+    let handLength = Math.max(elbowToWrist * 0.62, shoulderWidth * 0.34);
+    let handSpan = Math.max(handLength * 0.56, shoulderWidth * 0.22);
+
+    if (wrOk && (pkOk || ixOk)) {
+      const pPt = pkOk ? toPt(pinkyLm!, width, height) : toPt(indexLm!, width, height);
+      const iPt = ixOk ? toPt(indexLm!, width, height) : toPt(pinkyLm!, width, height);
+      const knuckleMid = mid(pPt, iPt, true);
+      const vx = knuckleMid.x - wrist.x;
+      const vy = knuckleMid.y - wrist.y;
+      const knuckleDist = Math.hypot(vx, vy);
+      if (knuckleDist > 6) {
+        const reachMult = 1.88;
+        handTip = {
+          x: wrist.x + vx * reachMult,
+          y: wrist.y + vy * reachMult,
+          visible: true,
+        };
+        handLength = clamp(knuckleDist * reachMult, elbowToWrist * 0.56, Math.max(width, height) * 0.48);
+      } else {
+        const fDirX = (wrist.x - elbow.x) / elbowToWrist;
+        const fDirY = (wrist.y - elbow.y) / elbowToWrist;
+        handTip = { x: wrist.x + fDirX * handLength, y: wrist.y + fDirY * handLength, visible: false };
+      }
+      if (pkOk && ixOk) {
+        const knuckleSpan = dist(pPt, iPt);
+        const thumbSpan = thOk ? dist(pPt, toPt(thumbLm!, width, height)) : 0;
+        handSpan = clamp(Math.max(knuckleSpan * 1.45, thumbSpan * 1.08), handLength * 0.46, handLength * 1.15);
+      }
+    } else {
+      const fDirX = (wrist.x - elbow.x) / elbowToWrist;
+      const fDirY = (wrist.y - elbow.y) / elbowToWrist;
+      handTip = { x: wrist.x + fDirX * handLength, y: wrist.y + fDirY * handLength, visible: false };
+    }
+
+    return { shoulder: shPt, elbow, wrist, handTip, handLength, handSpan };
   };
 
-  const armLeft = swapShoulders ? pairArm(12, 14, 16, sL, -1) : pairArm(11, 13, 15, sL, -1);
-  const armRight = swapShoulders ? pairArm(11, 13, 15, sR, 1) : pairArm(12, 14, 16, sR, 1);
+  const armLeft = swapShoulders
+    ? pairArm(12, 14, 16, 18, 20, 22, sL, -1)
+    : pairArm(11, 13, 15, 17, 19, 21, sL, -1);
+  const armRight = swapShoulders
+    ? pairArm(11, 13, 15, 17, 19, 21, sR, 1)
+    : pairArm(12, 14, 16, 18, 20, 22, sR, 1);
 
   const k25 = landmarks?.[25];
   const k26 = landmarks?.[26];
